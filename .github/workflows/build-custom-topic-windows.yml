@@ -29,7 +29,7 @@ jobs:
           $exe = 'dist/AutoBJCE/AutoBJCE.exe'
           $driver = Get-ChildItem dist/AutoBJCE -Recurse -File -Filter node.exe
           if (!(Test-Path $exe) -or !$driver) { throw 'Missing EXE or Playwright driver' }
-          python -c "from pathlib import Path; import struct; p=Path('dist/AutoBJCE/AutoBJCE.exe').read_bytes(); o=struct.unpack_from('<I',p,60)[0]; assert p[:2]==b'MZ' and p[o:o+4]==b'PE\\0\\0' and struct.unpack_from('<H',p,o+4)[0]==0x8664"
+          python -c "from pathlib import Path; import struct; p=Path('dist/AutoBJCE/AutoBJCE.exe').read_bytes(); o=struct.unpack_from('<I',p,60)[0]; assert p[:2]==b'MZ' and p[o:o+4]==b'PE'+bytes(2) and struct.unpack_from('<H',p,o+4)[0]==0x8664"
           if ($LASTEXITCODE -ne 0) { throw 'Not a Windows x64 PE' }
           $toc = pyi-archive_viewer -l -r $exe
           if ($LASTEXITCODE -ne 0 -or !($toc -match 'custom_topic')) { throw 'Custom topic module not bundled' }
