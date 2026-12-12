@@ -43,7 +43,7 @@ class TopicConfigTests(unittest.TestCase):
             data["custom_topic_url"] = TOPIC_URL
             save_config(data, str(config), str(env))
             self.assertEqual(load_config(str(config))["custom_topic_url"], TOPIC_URL)
-            self.assertNotIn(TOPIC_URL, env.read_text())
+            self.assertNotIn(TOPIC_URL, env.read_text(encoding="utf-8"))
 
     def test_gui_start_routes_only_explicit_custom_click(self):
         for custom in (False, True):
