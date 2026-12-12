@@ -35,15 +35,55 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or !($toc -match 'custom_topic')) { throw 'Custom topic module not bundled' }
           Get-FileHash $exe -Algorithm SHA256
           Copy-Item LICENSE dist/AutoBJCE/
-          Compress-Archive -Path dist/AutoBJCE -DestinationPath AutoBJCE-CustomTopic-Windows-x64.zip
-          $hash = (Get-FileHash AutoBJCE-CustomTopic-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  AutoBJCE-CustomTopic-Windows-x64.zip" | Set-Content -Encoding utf8 SHA256SUMS.txt
+      - name: Create per-user Windows installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($iscc) {
+            $compiler = $iscc.Source
+          } else {
+            $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (!(Test-Path $compiler)) { throw 'Inno Setup compiler not found' }
+          $text = Get-Content installer/AutoBJCE.iss -Raw -Encoding utf8
+          $text = $text.Replace('#define AppVersion "3.0"', '#define AppVersion "3.1.0"')
+          $text = $text.Replace('DefaultDirName={autopf}\{#AppName}', 'DefaultDirName={localappdata}\Programs\{#AppName}')
+          $text = $text.Replace('PrivilegesRequired=admin', 'PrivilegesRequired=lowest')
+          $text = $text.Replace('ArchitecturesInstallIn64BitMode=x64', "ArchitecturesAllowed=x64compatible`r`nArchitecturesInstallIn64BitMode=x64compatible")
+          $iss = Join-Path $PWD 'installer/AutoBJCE-CustomTopic.iss'
+          Set-Content -Path $iss -Value $text -Encoding utf8BOM
+          & $compiler "/O$PWD" '/FAutoBJCE-CustomTopic-Windows-x64-Setup' $iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compile failed' }
+      - name: Test installation and verify setup checksum
+        shell: pwsh
+        run: |
+          $file = 'AutoBJCE-CustomTopic-Windows-x64-Setup.exe'
+          $setup = (Resolve-Path $file).Path
+          $testDir = Join-Path $env:RUNNER_TEMP 'AutoBJCE-install-check'
+          $argument = '/DIR="' + $testDir + '"'
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',$argument -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
+          $exe = Join-Path $testDir 'AutoBJCE.exe'
+          $driver = Get-ChildItem $testDir -Recurse -File -Filter node.exe
+          if (!(Test-Path $exe) -or !$driver -or !(Test-Path (Join-Path $testDir 'unins000.exe'))) {
+            throw 'Installed app, browser driver or uninstaller missing'
+          }
+          $app = Start-Process -FilePath $exe -WorkingDirectory $testDir -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            $app.Refresh()
+            if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw 'Installed app did not open its window' }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $file" | Set-Content -Encoding utf8 SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AutoBJCE-CustomTopic-Windows-x64
+          name: AutoBJCE-CustomTopic-Windows-x64-Setup
           path: |
-            AutoBJCE-CustomTopic-Windows-x64.zip
+            AutoBJCE-CustomTopic-Windows-x64-Setup.exe
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
