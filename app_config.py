@@ -6,6 +6,7 @@
       "users": [{"name": "账号1", "id": "account-1"}, ...],   # id 固定对应登录信息目录
       "mandatory_target": 10,
       "optional_target": 40,
+      "custom_topic_url": "",
       "browser": "auto",
       "user_data_dir": "userdata/profiles"
     }
@@ -37,6 +38,7 @@ DEFAULT_CONFIG = {
     "users": [{"name": f"账号{i + 1}", "id": ACCOUNT_IDS[i]} for i in range(len(ACCOUNT_IDS))],
     "mandatory_target": 10,
     "optional_target": 40,
+    "custom_topic_url": "",
     "browser": PREF_AUTO,
     "user_data_dir": DEFAULT_PROFILE_DIR,
 }
@@ -61,6 +63,7 @@ def load_config(path: str | None = None) -> dict:
 
     cfg.setdefault('mandatory_target', 10)
     cfg.setdefault('optional_target', 40)
+    cfg.setdefault('custom_topic_url', '')
     cfg.setdefault('browser', PREF_AUTO)
     cfg.setdefault('user_data_dir', DEFAULT_PROFILE_DIR)
 
