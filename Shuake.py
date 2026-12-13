@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeout, async_playwright
 from browser_launcher import launch_chromium
-from playback import monitor_playback
+from playback import PlaybackActivity, monitor_playback
 from class_topic import ClassCourseList, matches_class
 from getcourseid import ROWS, CourseListError, TopicCatalog
 from custom_topic import SITE_ORIGIN, PLAYER_ROUTE, is_course_player, is_class_url, parse_topic_hours
@@ -66,6 +66,7 @@ class Shuake:
         self._stop = False
         self._catalog = None
         self._attempted = {}
+        self._activity = None
 
     def log(self, msg: str):
         self._log(msg)
@@ -370,6 +371,7 @@ class Shuake:
                 self.log(f"课程中断（阶段：{stage}，{kind}）。保留仍打开的页面，方便检查。")
             return False
         finally:
+            self._activity = None
             self.page = home
             if player and not player.is_closed():
                 player.remove_listener("crash", on_crash)
@@ -608,7 +610,11 @@ class Shuake:
         return True
 
     async def _monitor_course_progress(self, course_name):
-        return await monitor_playback(self.page, course_name, self.log, lambda: self._stop)
+        if self._activity is None or self._activity.page is not self.page:
+            self._activity = PlaybackActivity(self.page)
+        return await monitor_playback(
+            self.page, course_name, self.log, lambda: self._stop, activity=self._activity
+        )
 
     # ── 网络自愈 ──────────────────────────────────────────────────────────────
     async def _recover_after_error(self, e: Exception):

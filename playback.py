@@ -1,15 +1,17 @@
-"""Monitor the course video and use the visible xgplayer controls on a pause."""
+"""Observe course playback, schedule in-player input and recover confirmed auto-pauses."""
 from __future__ import annotations
 
 import asyncio
 import time
 
-from playwright.async_api import TimeoutError as BrowserTimeout
+from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeout
 
 
 STALL_SECONDS = 180
 RETRY_SECONDS = 8
 MAX_ATTEMPTS = 3
+ACTIVITY_SECONDS = 20 * 60
+ACTIVITY_RETRY_SECONDS = 30
 
 # The central xg-start hides after its animation. The bottom xg-icon button
 # is a toggle, so only activate it after rechecking the video in the same
@@ -52,6 +54,24 @@ _PLAYER = r"""action => {
         });
     }
     if (video.ended || video.error || blocked()) return null;
+    if (action === 'activity') {
+        // Keep input on the visible video surface, away from controls, overlays
+        // and the last seconds of a chapter where the site may replace the video.
+        if (!host || !visible(video) || video.paused || video.seeking || video.readyState < 3
+            || autoStop() || video.duration - video.currentTime < 5
+            || document.activeElement?.matches('input,textarea,select,[contenteditable=true]')) return null;
+        const rect = video.getBoundingClientRect();
+        const x = Math.floor(rect.left + rect.width * .4);
+        const y = Math.floor(rect.top + rect.height * .35);
+        if (document.elementFromPoint(x, y) !== video ||
+            document.elementFromPoint(x + 6, y) !== video) return null;
+
+        // Choose the direction with room to scroll, including at the bottom.
+        const el = document.scrollingElement;
+        const up = el.scrollTop, down = el.scrollHeight - el.clientHeight - up;
+        const step = Math.min(5, Math.floor(Math.max(up, down))) || 5;
+        return {x, y, delta: up > down ? -step : step};
+    }
     if (action === 'dismiss') {
         const close = autoStop() && document.querySelector('#alert .uit-alert-close');
         if (!video.paused && visible(close)) close.click();
@@ -77,6 +97,57 @@ _PLAYER = r"""action => {
 }"""
 
 
+class PlaybackActivity:
+    """One monotonic schedule per open course, shared by all its chapters."""
+
+    def __init__(self, page):
+        self.page = page
+        self.url = page.url
+        self.next_at = time.monotonic() + ACTIVITY_SECONDS
+
+    async def tick(self, now, log, stopped):
+        page = self.page
+
+        def inactive():
+            return stopped() or page.url != self.url or page.is_closed()
+
+        if now < self.next_at or inactive():
+            return
+        # Defer when the video is covered or buffering. Never catch up with
+        # multiple actions after the window becomes available again.
+        self.next_at = now + ACTIVITY_RETRY_SECONDS
+        try:
+            target = await page.evaluate(_PLAYER, "activity")
+            if not target or inactive():
+                return
+            x, y, delta = target["x"], target["y"], target["delta"]
+            # Once input starts, even an unsupported browser action must not
+            # start a short retry loop on an otherwise healthy player.
+            self.next_at = now + ACTIVITY_SECONDS
+            await page.mouse.move(x, y)
+            if inactive():
+                return
+            await page.mouse.move(x + 6, y)
+
+            # Hovering may reveal controls or a dialog. Check the hit target
+            # again before rolling the wheel. Never click as part of this task.
+            if inactive():
+                return
+            if await page.evaluate(_PLAYER, "activity") != target:
+                log("已在视频内移动鼠标，页面状态变化，跳过滚轮操作。")
+                return
+            if inactive():
+                return
+            await page.mouse.wheel(0, delta)
+            if inactive():
+                return
+            await page.mouse.wheel(0, -delta)
+            log("已在当前播放器内移动鼠标并小幅来回滚动。")
+        except (BrowserError, NotImplementedError):
+            if not inactive():
+                log("当前浏览器未完成鼠标或滚轮操作，继续监控播放和自动续播。")
+
+
 async def _request_play(page, action, stopped):
     button = await page.evaluate(_PLAYER, action)
     if button == "hidden" and not stopped():
@@ -90,9 +161,11 @@ async def _request_play(page, action, stopped):
     return button if button in ("中央", "左下角") else None
 
 
-async def monitor_playback(page, course_name, log, stopped):
+async def monitor_playback(page, course_name, log, stopped, activity=None):
     """Confirm actual playback progress, with bounded retries for each incident."""
     initial_url = page.url
+    if activity is None:
+        activity = PlaybackActivity(page)
     last_progress = time.monotonic()
     position = None
     started = False
@@ -101,7 +174,7 @@ async def monitor_playback(page, course_name, log, stopped):
     pending_position = None
     last_action = None
     last_reason = None
-    log("监控播放状态中...")
+    log(f"正在监控播放，已启用每 {ACTIVITY_SECONDS / 60:g} 分钟的鼠标移动和滚轮操作，以及自动续播。")
     while not stopped():
         state = await page.evaluate(_PLAYER, "confirm" if pending_position is not None else "read")
         if stopped():
@@ -117,6 +190,7 @@ async def monitor_playback(page, course_name, log, stopped):
         if state and state["error"]:
             log("播放器报告视频加载失败，未确认课程播放完成。")
             return False
+        advanced = state and position is not None and state["position"] > position
         if state and state["position"] != position:
             position = state["position"]
             last_progress = now
@@ -129,6 +203,8 @@ async def monitor_playback(page, course_name, log, stopped):
 
         started = started or state["started"] or not state["paused"]
         if not state["paused"]:
+            if advanced and pending_position is None and not state["auto"]:
+                await activity.tick(now, log, stopped)
             if pending_position is not None and position > pending_position:
                 if last_action == "resume":
                     log("已恢复播放，视频进度正在前进。")
