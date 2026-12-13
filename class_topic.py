@@ -13,7 +13,7 @@ from custom_topic import SITE_ORIGIN, CLASS_ROUTE
 # The tab exists before classInfo. The portal initially renders notices, then
 # sets the active tab to Detail (ClassCourse for historical classes). Clicking
 # during that gap issues an unscoped request and the pending reset hides it.
-_CARDS = ".iv-classList-content .iv-whole:visible"
+_CARDS = ".iv-classList-content .iv-whole"
 _TABS = (
     '.iv-cd-content-left .iv-tab-top .iv-tab-li:visible:text-is("自学课程")',
     '.iv-tab-top :visible:text-is("自学课程"), [role="tab"]:visible:text-is("自学课程"), '
@@ -23,8 +23,13 @@ _NEXT = ".iv-classList-footer .ivu-page-next:visible:not(.ivu-page-disabled):not
 
 # Read the active panel, heading and *visible* rows together, including during
 # Vue re-renders. An empty class renders an illustration, not a text message.
-_READ_LIST = r"""cards => {
-    const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+_READ_LIST = r"""selector => {
+    const visible = el => {
+        if (!el || !el.isConnected || getComputedStyle(el).visibility === 'hidden') return false;
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.height > 0;
+    };
+    const cards = Array.from(document.querySelectorAll(selector)).filter(visible);
     const find = selector => Array.from(document.querySelectorAll(selector)).find(visible);
     const header = document.querySelector('.iv-classDetail-header-left-text .iv-fs-20');
     const detail = find('.iv-cd-detail');
@@ -60,7 +65,7 @@ class ClassCourseList:
         self.class_id = class_id
         self.log = log
         self.stopped = stopped
-        self.cards = page.locator(_CARDS)
+        self.cards = page.locator(_CARDS + ":visible")
         self.next_button = page.locator(_NEXT).first
         self.error = None
 
@@ -104,16 +109,24 @@ class ClassCourseList:
         retry_after = 0
         notice = False
         state = {}
+        candidate = None
         while not self.stopped() and time.monotonic() < deadline:
             if not matches_class(self.page.url, self.class_id):
                 self.log("已离开目标班级，任务已停止。请确认登录状态和班级链接。")
                 return None
-            state = await self.cards.evaluate_all(_READ_LIST)
-            if not state["pending"]:
-                titles = state["titles"]
-                if titles and titles != previous:
+            # A selector handle obtained before a Vue update can still contain
+            # detached cards when read. Query and read the live DOM in one call.
+            state = await self.page.evaluate(_READ_LIST, _CARDS)
+            titles = state["titles"]
+            if not state["pending"] and titles and titles != previous:
+                # During a page change Vue may recycle the first rows before
+                # deleting the tail. Confirm the new sequence on the next poll.
+                if previous is None or titles == candidate:
                     self.log(f"已读取本页 {len(titles)} 门自学课程。")
                     return titles
+                candidate = titles
+            else:
+                candidate = None
             if self.error:
                 self.log(self.error)
                 return None
