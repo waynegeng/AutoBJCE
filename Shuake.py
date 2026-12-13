@@ -1,6 +1,10 @@
-from playwright.async_api import async_playwright
+from __future__ import annotations
+
+from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeout, async_playwright
 from browser_launcher import launch_chromium
 from getcourseid import Get_course_id
+from custom_topic import SITE_ORIGIN, PLAYER_ROUTE, is_class_player, is_class_url, parse_topic_hours
+import re
 import asyncio
 import random
 import time
@@ -34,6 +38,7 @@ class Shuake:
         session=None,
         login_timeout_sec: float = 180.0,
         custom_topic: tuple[str, str] | None = None,
+        custom_hours: float | None = None,
     ):
         """
         user: {"name": str, ...} 仅用于日志展示；登录态由 session / 浏览器决定
@@ -53,6 +58,7 @@ class Shuake:
         self.browser_pref = browser_pref
         self.session = session
         self.custom_topic = custom_topic
+        self.custom_hours = parse_topic_hours(custom_hours) if custom_topic else None
         self.login_timeout_sec = float(login_timeout_sec or 0)
         self._log = log_cb if log_cb else print
         self._progress_cb = progress_cb
@@ -115,7 +121,11 @@ class Shuake:
     async def _main_loop(self):
         """按目标学时在必修/选修之间自动切换，直到两类均达标或用户停止。"""
         if self.custom_topic is not None:
-            await self._run_custom_topic(*self.custom_topic)
+            runner = self._run_class_topic if is_class_url(self.custom_topic[0]) else self._run_custom_topic
+            if self.custom_hours is None:
+                await runner(*self.custom_topic)
+            else:
+                await self._run_timed_topic(runner)
             return
 
         current_kind = None  # 记录上一次刷的类型，尽量避免来回跳转
@@ -175,6 +185,47 @@ class Shuake:
         if self._stop:
             self.log("已手动停止刷课。")
 
+    async def _run_timed_topic(self, runner):
+        """Cap elapsed topic time after login, including playback and page changes."""
+        home = self.page
+        popups = []
+        track = popups.append
+        home.on("popup", track)
+        task = asyncio.create_task(runner(*self.custom_topic))
+        reached_limit = False
+        try:
+            done, _ = await asyncio.wait({task}, timeout=self.custom_hours * 3600)
+            if done:
+                await task
+                return
+            reached_limit = True
+            self._stop = True
+        finally:
+            try:
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                if reached_limit:
+                    player_prefix = f"{SITE_ORIGIN}/#{PLAYER_ROUTE}?"
+                    for popup in popups:
+                        if not popup.is_closed() and popup.url.startswith(player_prefix):
+                            try:
+                                await popup.close()
+                            except Exception:
+                                pass
+                    if not home.is_closed() and home.url.startswith(player_prefix):
+                        try:
+                            await home.evaluate("document.querySelector('video')?.pause()")
+                        except Exception:
+                            pass
+                    self.page = home
+                    self.log(f"已运行 {self.custom_hours:g} 小时，专题任务已停止。")
+            finally:
+                home.remove_listener("popup", track)
+
     async def _run_custom_topic(self, url: str, channel_id: str):
         self.log(f"开始自定义专题：{channel_id}")
         attempted = set()
@@ -192,6 +243,175 @@ class Shuake:
                 return
             attempted.add(course_id)
         self.log("已手动停止刷课。")
+
+    async def _run_class_topic(self, url: str, class_id: str):
+        """Use the real class UI, including the site's own course-opening click."""
+        page = self.page
+        native_cards = ".iv-classList-content .iv-whole.uit-data-list"
+        card_selector = native_cards + ":visible"
+        pager_selector = ".iv-classList-footer .ivu-page-next:not(.ivu-page-disabled)"
+        # A signature of the rendered titles distinguishes a fresh page from
+        # the old cards still on screen while the site fetches the next page.
+        titles_script = """selector => Array.from(document.querySelectorAll(selector),
+            el => (el.querySelector('.iv-whole-title') || el).textContent.trim())"""
+        self.log("打开班级的「自学课程」列表…")
+        stage = "打开班级详情"
+        try:
+            if page.url != url:
+                await self._goto_with_retry(url)
+            stage = "切换到「自学课程」"
+            if not await self._open_class_list(page, card_selector):
+                return
+            stage = "读取课程列表"
+            for _ in range(100):
+                if self._stop:
+                    return
+                cards = page.locator(card_selector)
+                for index in range(await cards.count()):
+                    if self._stop:
+                        return
+                    # Course completion can re-render the list; resolve the next
+                    # row from the live DOM, not a saved array of element handles.
+                    card = cards.nth(index)
+                    if not await card.count():
+                        break
+                    info = await card.evaluate("""card => {
+                        const title = card.querySelector('.iv-whole-title');
+                        const progress = card.querySelector('.iv-option-text');
+                        return [title && title.textContent.trim(), progress && progress.textContent];
+                    }""")
+                    title, progress_text = info
+                    progress = re.search(r"(\d+(?:\.\d+)?)\s*%", progress_text or "")
+                    if not title or not progress or float(progress.group(1)) >= 100:
+                        continue
+                    button = card.locator(
+                        ".uit-click-list.iv-whole-begin:not(.iv-whole-disabled),"
+                        ".uit-click-list.iv-whole-continue:not(.iv-whole-disabled)"
+                    )
+                    if await button.count() and await button.first.is_visible():
+                        if not await self._play_class_card(page, button.first, class_id, title):
+                            return
+                next_button = await page.query_selector(pager_selector)
+                if not next_button or not await next_button.is_visible():
+                    self.log("已检查班级课程列表，学习进度以京网院页面为准。")
+                    return
+                stage = "翻到下一页"
+                previous = await page.evaluate(titles_script, native_cards)
+                async with page.expect_response(
+                    lambda response: "/api-classes/portal/onlineCourse?" in response.url
+                    and response.request.method == "GET", timeout=15000
+                ) as pending:
+                    await next_button.click(timeout=10000)
+                response = await pending.value
+                if not response.ok:
+                    self.log("班级课程翻页失败，已停止。")
+                    return
+                await response.finished()
+                await page.wait_for_function(
+                    """({selector, previous}) => {
+                        const titles = Array.from(document.querySelectorAll(selector),
+                            el => (el.querySelector('.iv-whole-title') || el).textContent.trim());
+                        return titles.length && JSON.stringify(titles) !== JSON.stringify(previous);
+                    }""",
+                    arg={"selector": native_cards, "previous": previous}, timeout=12000,
+                )
+                stage = "读取课程列表"
+            self.log("班级分页过多，已停止。")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # 不打印 Playwright 原始异常：播放页面地址可能带临时会话票据。
+            if page.is_closed():
+                self.log(f"班级页面或浏览器已关闭，任务已停止（阶段：{stage}）。")
+            else:
+                self.log(f"{stage}失败（{type(exc).__name__}），班级页已保留。")
+        finally:
+            self.page = page
+
+    async def _open_class_list(self, page, card_selector):
+        """Click the visible tab even if its course panel is already mounted but hidden."""
+        if await page.locator(card_selector).count():
+            return True
+        tab = page.locator('css=:visible:text-is("自学课程")').first
+        try:
+            await tab.click(timeout=15000)
+            self.log("已点击「自学课程」，等待课程列表显示。")
+            await page.wait_for_selector(card_selector, timeout=20000)
+            return True
+        except BrowserTimeout:
+            if page.is_closed():
+                raise
+            self.log("自动切换超时。可以在当前浏览器里手动点「自学课程」，程序会等待 40 秒。")
+            try:
+                await page.wait_for_selector(card_selector, timeout=40000)
+                return True
+            except BrowserTimeout:
+                self.log("仍未看到可见课程卡片，已停止。班级页面保留，可手动检查。")
+                return False
+
+    async def _play_class_card(self, class_page, button, class_id: str, title: str) -> bool:
+        player = None
+        completed = False
+        leave_open = False
+        crashed = False
+        stage = "打开播放器"
+
+        def on_crash(*_):
+            nonlocal crashed
+            crashed = True
+
+        try:
+            async with class_page.expect_popup(timeout=12000) as pending:
+                await button.click(timeout=10000)
+            player = await pending.value
+            player.on("crash", on_crash)
+            await player.wait_for_function(
+                """() => location.hash.startsWith('#/course/coursePlay?')""", timeout=12000
+            )
+            if not is_class_player(player.url, class_id):
+                self.log("打开的不是此班级的课程播放器，已停止。")
+                return False
+            self.page = player
+            stage = "等待视频或小节列表"
+            await player.wait_for_selector(
+                "video, ul.iv-course-play-detail-menu-item > li", timeout=20000
+            )
+            sections = await player.query_selector_all("ul.iv-course-play-detail-menu-item > li")
+            self.log(f"打开班级课程：《{title}》")
+            stage = "播放或切换小节"
+            if len(sections) > 1:
+                completed = await self._play_series_sections(manage_page=False)
+            else:
+                completed = await self._monitor_course_progress(title, manage_page=False)
+            if not completed and not self._stop:
+                leave_open = True
+                self.log(f"《{title}》未确认播放结束，播放器保留，方便检查。")
+            return completed and not self._stop
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if class_page.is_closed():
+                self.log("班级页面或浏览器已关闭，无法继续下一课。请重新打开后按网页进度接着学。")
+            elif crashed:
+                self.log("浏览器报告播放器标签页崩溃，班级页仍在；未把该课标为完成。")
+            elif player and player.is_closed():
+                self.log("播放器标签页在播完前关闭，班级页仍在；未把该课标为完成。")
+            else:
+                leave_open = player is not None
+                kind = "超时" if isinstance(exc, BrowserTimeout) else type(exc).__name__
+                self.log(f"课程中断（阶段：{stage}，{kind}）。保留仍打开的页面，方便检查。")
+            return False
+        finally:
+            try:
+                if player and not player.is_closed():
+                    player.remove_listener("crash", on_crash)
+                    if not leave_open:
+                        try:
+                            await player.close()
+                        except BrowserError:
+                            pass
+            finally:
+                self.page = class_page
 
     # ── 登录 / 页面就绪 ───────────────────────────────────────────────────────
     async def _wait_login_ready(self, timeout_ms: int = 180000):
@@ -394,11 +614,15 @@ class Shuake:
         if not uncompleted_courses:
             raise NoRemainingCourseError()
 
-        current_course = uncompleted_courses[0]
+        if attempted is None:
+            current_course = uncompleted_courses[0]
+        else:
+            current_course = next((course for course in uncompleted_courses
+                                   if course.get("id") and course["id"] not in attempted), None)
+            if current_course is None:
+                self.log("列表中没有新的可识别课程，已停止以避免重复播放。")
+                raise NoRemainingCourseError()
         course_id = current_course.get("id")
-        if attempted is not None and course_id in attempted:
-            self.log("课程列表仍返回同一门课，已停止以避免重复播放。")
-            return None
         course_name = current_course.get("name")
         progress = current_course.get("progress") or 0
         set_type = current_course.get("setType")
@@ -497,7 +721,7 @@ class Shuake:
 
         return completed_sections, uncompleted_sections
 
-    async def _play_series_sections(self):
+    async def _play_series_sections(self, *, manage_page=True):
         await self.page.wait_for_load_state('domcontentloaded')
         completed_sections, uncompleted_sections = await self._fetch_course_sections()
 
@@ -508,14 +732,21 @@ class Shuake:
             await section_element.click()
             await asyncio.sleep(6)
             self.log(f"开始学习小节课：{title}")
-            await self._monitor_course_progress(title)
+            if manage_page:
+                await self._monitor_course_progress(title)
+            elif not await self._monitor_course_progress(title, manage_page=False):
+                return False
             completed_sections.append(current_section)
             self.log(f"完成学习小节课：{title}")
 
+        if not manage_page and self._stop:
+            return False
         self.log("系列课程学习完成！")
-        await self._close_and_return_to_main_window()
+        if manage_page:
+            await self._close_and_return_to_main_window()
+        return True
 
-    async def _monitor_course_progress(self, course_name):
+    async def _monitor_course_progress(self, course_name, *, manage_page=True):
         self.log("监控播放状态中...")
 
         total_timeout = 3600
@@ -537,16 +768,20 @@ class Shuake:
             progress = await self.page.evaluate(
                 "document.querySelector('video')?.currentTime / document.querySelector('video')?.duration"
             )
-            if progress and progress >= 0.99:
+            ended = not manage_page and await self.page.evaluate(
+                "document.querySelector('video')?.ended === true"
+            )
+            if ended or (manage_page and progress and progress >= 0.99):
                 self.log(f"{course_name} 播放完成。")
-                break
+                return True
 
             await asyncio.sleep(10)
 
-            if is_paused and video_duration and current_time >= video_duration - 1:
-                self.log(f"{course_name} 播放完成，关闭页面并返回主界面。")
-                await self._close_and_return_to_main_window()
-                break
+            if manage_page and is_paused and video_duration and current_time >= video_duration - 1:
+                self.log(f"{course_name} 播放完成。")
+                if manage_page:
+                    await self._close_and_return_to_main_window()
+                return True
 
             if time.time() - last_activity_time >= activity_interval:
                 await self._simulate_user_activity()
@@ -555,8 +790,10 @@ class Shuake:
             await asyncio.sleep(10)
 
         if time.time() - start_time >= total_timeout:
-            self.log("播放超时，尝试重新启动课程。")
-            await self._close_and_return_to_main_window()
+            self.log("播放超时，未确认课程播放完成。")
+            if manage_page:
+                await self._close_and_return_to_main_window()
+        return False
 
     async def _simulate_user_activity(self):
         activity_type = random.choice(["mouse_move", "scroll"])

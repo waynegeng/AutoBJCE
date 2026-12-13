@@ -9,6 +9,8 @@
   下次启动可直接复用，无需重新扫码。
 """
 
+from __future__ import annotations
+
 import os
 import queue
 import sys
@@ -16,7 +18,7 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 
 from browser_launcher import PREF_AUTO, detect_browsers
-from custom_topic import parse_topic_url
+from custom_topic import parse_topic_hours, parse_topic_url
 from login import ACCOUNT_IDS, SessionWorker, display_name
 from app_config import (
     DEFAULT_PROFILE_DIR,
@@ -134,7 +136,7 @@ class App(tk.Tk):
         self._o_progress_label.grid(row=2, column=2, columnspan=2, sticky='w', padx=4, pady=3)
 
         self._topic_url_var = tk.StringVar()
-        ttk.Label(goal_frame, text="自定义专题链接:").grid(row=3, column=0, sticky='w', padx=6, pady=3)
+        ttk.Label(goal_frame, text="专题或班级链接:").grid(row=3, column=0, sticky='w', padx=6, pady=3)
         ttk.Entry(goal_frame, textvariable=self._topic_url_var).grid(
             row=3, column=1, columnspan=2, sticky='ew', padx=4, pady=3
         )
@@ -142,6 +144,16 @@ class App(tk.Tk):
             goal_frame, text="刷此专题", command=lambda: self._start(custom=True)
         )
         self._topic_start_btn.grid(row=3, column=3, padx=4, pady=3)
+        self._topic_hours_var = tk.StringVar()
+        ttk.Label(goal_frame, text="专题运行上限（小时）:").grid(
+            row=4, column=0, sticky='w', padx=6, pady=3
+        )
+        ttk.Entry(goal_frame, textvariable=self._topic_hours_var, width=10).grid(
+            row=4, column=1, sticky='w', padx=4, pady=3
+        )
+        ttk.Label(goal_frame, text="可填小数，留空不限").grid(
+            row=4, column=2, columnspan=2, sticky='w', padx=4, pady=3
+        )
 
         # ── 操作区 ────────────────────────────────────────────────────────────
         ctrl_frame = ttk.Frame(self)
@@ -192,6 +204,8 @@ class App(tk.Tk):
         self._mandatory_var.set(str(self._cfg.get('mandatory_target', 0)))
         self._optional_var.set(str(self._cfg.get('optional_target', 0)))
         self._topic_url_var.set(str(self._cfg.get('custom_topic_url') or ''))
+        hours = self._cfg.get('custom_topic_hours')
+        self._topic_hours_var.set('' if hours is None else str(hours))
         self._browser_value = str(self._cfg.get('browser') or PREF_AUTO)
         self._user_data_dir = str(self._cfg.get('user_data_dir') or DEFAULT_PROFILE_DIR)
         self._refresh_browser_combo()
@@ -240,6 +254,7 @@ class App(tk.Tk):
             "mandatory_target": self._parse_target(self._mandatory_var.get(), "必修目标学时"),
             "optional_target": self._parse_target(self._optional_var.get(), "选修目标学时"),
             "custom_topic_url": self._topic_url_var.get().strip(),
+            "custom_topic_hours": self._topic_hours_var.get().strip() or None,
             "browser": self._browser_value or PREF_AUTO,
             "user_data_dir": self._user_data_dir or DEFAULT_PROFILE_DIR,
         }
@@ -399,9 +414,11 @@ class App(tk.Tk):
         m_target = float(self._cfg['mandatory_target'])
         o_target = float(self._cfg['optional_target'])
         custom_topic = None
+        custom_hours = None
         if custom:
             try:
                 custom_topic = parse_topic_url(self._cfg['custom_topic_url'])
+                custom_hours = parse_topic_hours(self._cfg.get('custom_topic_hours'))
             except ValueError as e:
                 messagebox.showwarning("输入有误", str(e))
                 return
@@ -422,6 +439,8 @@ class App(tk.Tk):
         target_desc = (
             f"自定义专题 {custom_topic[1]}" if custom_topic else f"必修 {m_target} / 选修 {o_target}"
         )
+        if custom_hours is not None:
+            target_desc += f"；运行上限 {custom_hours:g} 小时"
         self._append_log(
             f"\n>>> 开始刷课，登录用户：{who}（{self._account_label(account_id)}）；"
             f"目标：{target_desc}\n"
@@ -441,6 +460,7 @@ class App(tk.Tk):
                 browser_pref=self._browser_value or PREF_AUTO,
                 session=session,
                 custom_topic=custom_topic,
+                custom_hours=custom_hours,
             )
             return self._shuake.start()
 

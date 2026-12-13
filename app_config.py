@@ -7,6 +7,7 @@
       "mandatory_target": 10,
       "optional_target": 40,
       "custom_topic_url": "",
+      "custom_topic_hours": null,
       "browser": "auto",
       "user_data_dir": "userdata/profiles"
     }
@@ -39,6 +40,7 @@ DEFAULT_CONFIG = {
     "mandatory_target": 10,
     "optional_target": 40,
     "custom_topic_url": "",
+    "custom_topic_hours": None,
     "browser": PREF_AUTO,
     "user_data_dir": DEFAULT_PROFILE_DIR,
 }
@@ -64,6 +66,7 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('mandatory_target', 10)
     cfg.setdefault('optional_target', 40)
     cfg.setdefault('custom_topic_url', '')
+    cfg.setdefault('custom_topic_hours', None)
     cfg.setdefault('browser', PREF_AUTO)
     cfg.setdefault('user_data_dir', DEFAULT_PROFILE_DIR)
 

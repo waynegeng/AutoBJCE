@@ -1,22 +1,25 @@
 #define AppName "AutoBJCE"
-#define AppVersion "3.0"
+#define AppVersion "3.2.0"
 #define AppPublisher "AutoBJCE"
 #define AppExeName "AutoBJCE.exe"
 
 [Setup]
-AppId={{8D058AF9-5C52-4A6C-9C7A-C3CFA42700F2}
+AppId={code:GetInstallAppId}
+UsePreviousLanguage=no
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 OutputDir=Output
-OutputBaseFilename=AutoBJCE3.0-Setup
+OutputBaseFilename=AutoBJCE-3.2.0-Windows-x64-Setup
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
-PrivilegesRequired=admin
-ArchitecturesInstallIn64BitMode=x64
+PrivilegesRequired=lowest
+MinVersion=6.1sp1
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "compiler:Default.isl"
@@ -35,6 +38,36 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Filename: "{app}\{#AppExeName}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  ModernId = '{8D058AF9-5C52-4A6C-9C7A-C3CFA42700F2}';
+  LegacyId = '{B2C7DFE3-C9F7-4ADB-B3C9-DC965217A373}';
+  UninstallRoot = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
+
+var
+  SelectedAppId: String;
+
+function HasUserInstall(const Id: String): Boolean;
+var
+  Path: String;
+begin
+  Result := RegQueryStringValue(HKCU, UninstallRoot + Id + '_is1',
+    'Inno Setup: App Path', Path) and FileExists(AddBackslash(Path) + '{#AppExeName}');
+end;
+
+function GetInstallAppId(Param: String): String;
+begin
+  { Update where the most recent compatibility line lives. Existing per-user
+    installations keep their uninstall identity, directory and browser data. }
+  if SelectedAppId = '' then
+  begin
+    if HasUserInstall(LegacyId) then
+      SelectedAppId := LegacyId
+    else
+      SelectedAppId := ModernId;
+  end;
+  Result := SelectedAppId;
+end;
+
 function ExeInAppPaths(const ExeName: String): Boolean;
 begin
   Result :=
@@ -71,7 +104,7 @@ end;
 
 procedure InitializeWizard;
 begin
-  if not IsChromiumBrowserInstalled() then
+  if (not WizardSilent) and (not IsChromiumBrowserInstalled()) then
   begin
     MsgBox(
       '未检测到 Chromium 内核浏览器。'#13#10#13#10 +
