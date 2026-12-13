@@ -166,6 +166,30 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page.evaluate("window.clicks"), [])
         self.assertNotIn("重试", "".join(self.logs))
 
+    async def test_short_last_page_does_not_keep_previous_rows(self):
+        self.mode = "ready"
+        await self.page.goto(URL)
+        previous = ["一", "二", "三", "四", "五"]
+        # A short page can reuse the first rows before the remaining nodes
+        # from the previous page are removed. Never return a mixed snapshot.
+        await self.page.evaluate("""() => {
+            const panel = document.querySelector('#bodyPane .iv-classList-content');
+            const row = panel.querySelector('.iv-whole');
+            panel.textContent = '';
+            for (const title of ['六', '七', '三', '四', '五']) {
+                const copy = row.cloneNode(true);
+                copy.querySelector('.iv-whole-title').textContent = title;
+                panel.appendChild(copy);
+            }
+            setTimeout(() => {
+                while (panel.children.length > 2) panel.lastElementChild.remove();
+            }, 140);
+        }""")
+        with ClassCourseList(self.page, CLASS_ID, self.logs.append, lambda: False) as courses:
+            titles = await courses.wait(previous=previous, timeout=3)
+        self.assertEqual(titles, ["六", "七"])
+        self.assertEqual(self.logs, ["已读取本页 2 门自学课程。"])
+
     async def test_other_class_component_must_be_remounted(self):
         self.mode = "ready"
         await self.page.goto(URL.replace(CLASS_ID, OTHER_ID))
