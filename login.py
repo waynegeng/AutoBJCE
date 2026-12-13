@@ -520,7 +520,7 @@ class LoginSession:
         快照按人头存（``auth_state.<登录账号>.json``），因此同一槽位换过几个人
         就会有几份快照，互不覆盖——切回谁都能直接复用。
         """
-        if self.context is None:
+        if self.context is None or self.page is None or self.page.is_closed():
             return False
         who = person or self.user
         path = _person_state_path(self.account_id, who, self.user_data_dir)

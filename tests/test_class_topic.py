@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import AsyncMock
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as BrowserError, async_playwright
 
 from custom_topic import is_class_player, is_class_url, parse_topic_url
 from Shuake import Shuake
@@ -36,8 +36,12 @@ class ClassLinkTests(unittest.TestCase):
 
 PAGE_HTML = """
 <!doctype html><meta charset="utf-8">
-<div class="iv-classDetail-content"><button id="tab">自学课程</button>
-<div id="mount"></div></div>
+<nav><button>班级简介</button><button id="tab"><span>自学课程</span></button></nav>
+<div class="iv-classDetail-content">
+  <div id="mount"><div class="iv-classList-content" hidden>
+    <div class="iv-whole uit-data-list">隐藏的旧课程</div>
+  </div></div>
+</div>
 <script>
 const testClass = new URLSearchParams(location.hash.split('?')[1]).get('classID');
 if (location.hash.startsWith('#/course/coursePlay?')) {
@@ -73,6 +77,18 @@ if (location.hash.startsWith('#/course/coursePlay?')) {
 @unittest.skipUnless(os.environ.get("BJCE_TEST_CHROMIUM"), "set BJCE_TEST_CHROMIUM for offline browser tests")
 class ClassBrowserTests(unittest.IsolatedAsyncioTestCase):
     async def test_class_tab_popup_progress_and_pager(self):
+        await self._exercise_fixture("complete")
+
+    async def test_class_player_closes_while_class_remains(self):
+        await self._exercise_fixture("player")
+
+    async def test_browser_disconnect_stops_without_wrong_completion(self):
+        await self._exercise_fixture("browser")
+
+    async def test_player_error_preserves_window_for_manual_check(self):
+        await self._exercise_fixture("error")
+
+    async def _exercise_fixture(self, mode):
         logs = []
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(
@@ -92,6 +108,14 @@ class ClassBrowserTests(unittest.IsolatedAsyncioTestCase):
                 runner.page = page
                 runner.context = context
                 async def complete_and_rerender(*args, **kwargs):
+                    if mode == "player":
+                        await runner.page.close()
+                        raise BrowserError("closed synthetic-only")
+                    if mode == "browser":
+                        await context.close()
+                        raise BrowserError("closed synthetic-only")
+                    if mode == "error":
+                        raise BrowserError("temporary diagnostic synthetic-only")
                     await page.evaluate("""() => {
                       const list = document.querySelector('.iv-classList-content');
                       list.replaceWith(list.cloneNode(true));
@@ -101,10 +125,23 @@ class ClassBrowserTests(unittest.IsolatedAsyncioTestCase):
                 runner._monitor_course_progress = AsyncMock(side_effect=complete_and_rerender)
                 runner.check_user_core = AsyncMock()
                 await runner._main_loop()
+                self.assertIn("已点击「自学课程」", "\n".join(logs))
+                if mode == "complete":
+                    expected = [("第一门课程",), ("同页下一门",), ("第二页课程",)]
+                    self.assertEqual(context.pages, [page])
+                else:
+                    expected = [("第一门课程",)]
+                    messages = {"player": "播放器标签页在播完前关闭",
+                                "browser": "班级页面或浏览器已关闭",
+                                "error": "阶段：播放或切换小节"}
+                    self.assertIn(messages[mode], "\n".join(logs))
+                    if mode == "error":
+                        self.assertEqual(len(context.pages), 2)
+                    elif mode == "player":
+                        self.assertEqual(context.pages, [page])
                 self.assertEqual([c.args for c in runner._monitor_course_progress.await_args_list],
-                                 [("第一门课程",), ("同页下一门",), ("第二页课程",)], logs)
+                                 expected, logs)
                 runner.check_user_core.assert_not_awaited()
-                self.assertEqual(context.pages, [page])
                 self.assertFalse(any("synthetic-only" in line for line in logs))
             finally:
                 await browser.close()
