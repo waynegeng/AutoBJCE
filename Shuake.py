@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeout, async_playwright
 from browser_launcher import launch_chromium
+from playback import monitor_playback
 from class_topic import ClassCourseList, matches_class
 from getcourseid import ROWS, CourseListError, TopicCatalog
 from custom_topic import SITE_ORIGIN, PLAYER_ROUTE, is_course_player, is_class_url, parse_topic_hours
 import re
 import asyncio
-import random
 import time
 
 
@@ -608,67 +608,7 @@ class Shuake:
         return True
 
     async def _monitor_course_progress(self, course_name):
-        """Observe native playback. Pause, timeout and 99% are not proof of completion."""
-        self.log("监控播放状态中...")
-        last_activity = last_progress = time.monotonic()
-        position = None
-        while not self._stop:
-            # Capture ended even if the site immediately replaces the video
-            # while advancing to the next section. Detach on every timeout.
-            state = await self.page.evaluate("""() => {
-                const video = document.querySelector('video');
-                if (!video) return null;
-                const read = () => ({ended: video.ended, paused: video.paused,
-                                      position: video.currentTime, error: !!video.error});
-                if (video.ended || video.error || video.paused) return read();
-                return new Promise(resolve => {
-                    const finish = event => {
-                        clearTimeout(timer);
-                        video.removeEventListener('ended', finish, true);
-                        resolve(event ? {ended: true} : read());
-                    };
-                    const timer = setTimeout(finish, 3000);
-                    video.addEventListener('ended', finish, true);
-                });
-            }""")
-            now = time.monotonic()
-            if state and state["ended"]:
-                self.log(f"《{course_name}》播放结束。学习进度以网站记录为准。")
-                # Leave the page alive for the player's own final update.
-                await asyncio.sleep(1)
-                return not self._stop
-            if state and state["error"]:
-                self.log("播放器报告视频加载失败，未确认课程播放完成。")
-                return False
-            if state and state["position"] != position:
-                position = state["position"]
-                last_progress = now
-            if now - last_progress >= 180:
-                self.log("视频连续 3 分钟没有进展，请检查网络或网页提示。")
-                return False
-            if state and state["paused"]:
-                play = self.page.locator("xg-start.xgplayer-start:visible").first
-                if await play.count():
-                    await play.click(timeout=5000)
-                    self.log("视频已暂停，已点击播放按钮。")
-            if now - last_activity >= 1500:
-                await self._simulate_user_activity()
-                last_activity = now
-            if not state or state["paused"]:
-                await asyncio.sleep(3)
-        return False
-
-    async def _simulate_user_activity(self):
-        activity_type = random.choice(["mouse_move", "scroll"])
-
-        if activity_type == "mouse_move":
-            x, y = random.randint(10, 50), random.randint(10, 50)
-            await self.page.mouse.move(x, y)
-            self.log(f"模拟鼠标移动到 ({x}, {y})")
-        elif activity_type == "scroll":
-            scroll_distance = random.randint(-10, 10)
-            await self.page.evaluate(f"window.scrollBy(0, {scroll_distance})")
-            self.log(f"模拟页面滚动：滚动距离 {scroll_distance}")
+        return await monitor_playback(self.page, course_name, self.log, lambda: self._stop)
 
     # ── 网络自愈 ──────────────────────────────────────────────────────────────
     async def _recover_after_error(self, e: Exception):
