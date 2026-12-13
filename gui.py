@@ -136,7 +136,7 @@ class App(tk.Tk):
         self._o_progress_label.grid(row=2, column=2, columnspan=2, sticky='w', padx=4, pady=3)
 
         self._topic_url_var = tk.StringVar()
-        ttk.Label(goal_frame, text="自定义专题链接:").grid(row=3, column=0, sticky='w', padx=6, pady=3)
+        ttk.Label(goal_frame, text="专题或班级链接:").grid(row=3, column=0, sticky='w', padx=6, pady=3)
         ttk.Entry(goal_frame, textvariable=self._topic_url_var).grid(
             row=3, column=1, columnspan=2, sticky='ew', padx=4, pady=3
         )

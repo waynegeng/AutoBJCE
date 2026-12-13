@@ -5,9 +5,15 @@ import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
+SITE_ORIGIN = "https://bjce.bjdj.gov.cn"
+CLASS_ROUTE = "/class/class-detail"
+COURSE_ROUTE = "/course/courseResources"
+PLAYER_ROUTE = "/course/coursePlay"
+
+
 def parse_topic_url(value: str) -> tuple[str, str]:
     """Return the canonical URL and its channel ID."""
-    error = "请粘贴京网院专题课程列表的完整 HTTPS 链接（需含专题 id）。"
+    error = "请粘贴京网院专题课程列表（id）或班级详情（classID）的完整链接，不要粘贴单节视频链接。"
     value = value.strip()
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
         raise ValueError(error)
@@ -19,9 +25,16 @@ def parse_topic_url(value: str) -> tuple[str, str]:
             or url.path != "/" or url.query):
         raise ValueError(error)
     route, separator, query = url.fragment.partition("?")
-    if route != "/course/courseResources" or not separator:
+    if route not in (COURSE_ROUTE, CLASS_ROUTE) or not separator:
         raise ValueError(error)
     params = parse_qs(query, keep_blank_values=True)
+    if route == CLASS_ROUTE:
+        ids = params.get("classID", [])
+        if len(ids) != 1 or not re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", ids[0]
+        ):
+            raise ValueError(error)
+        return f"{SITE_ORIGIN}/#{CLASS_ROUTE}?{urlencode({'classID': ids[0]})}", ids[0]
     ids = params.get("id", [])
     indexes = params.get("activedIndex", [])
     if len(ids) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ids[0]):
@@ -32,3 +45,20 @@ def parse_topic_url(value: str) -> tuple[str, str]:
     if indexes:
         pairs.insert(0, ("activedIndex", indexes[0]))
     return "https://bjce.bjdj.gov.cn/#/course/courseResources?" + urlencode(pairs), ids[0]
+
+def is_class_url(url: str) -> bool:
+    return url.startswith(f"{SITE_ORIGIN}/#{CLASS_ROUTE}?")
+
+
+def is_class_player(url: str, class_id: str) -> bool:
+    """Only accept the site's real course player opened by the class page."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    route, _, query = parts.fragment.partition("?")
+    params = parse_qs(query)
+    return (parts.scheme == "https" and parts.netloc == "bjce.bjdj.gov.cn"
+            and parts.path == "/" and route == PLAYER_ROUTE
+            and params.get("classID") == [class_id]
+            and len(params.get("courseID", [])) == 1)
