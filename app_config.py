@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 
 from browser_launcher import PREF_AUTO
+from custom_topic import parse_topic_url
 from login import ACCOUNT_IDS, base_dir, display_name, read_profile_meta
 
 CONFIG_PATH = os.path.join(base_dir(), 'config.json')
@@ -91,11 +93,34 @@ def load_config(path: str | None = None) -> dict:
     return cfg
 
 
+def _atomic_write(path: str, content: str):
+    """Write alongside the destination so an interrupted save keeps the previous file."""
+    directory = os.path.dirname(os.path.abspath(path))
+    handle = tempfile.NamedTemporaryFile(mode="w", dir=directory, encoding="utf-8",
+                                         suffix=".tmp", delete=False)
+    try:
+        with handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    finally:
+        if os.path.exists(handle.name):
+            os.unlink(handle.name)
+
+
 def save_config(cfg: dict, path: str | None = None, env_path: str | None = None):
     """保存配置，并同步一份 .env（保持命令行运行方式的兼容）。"""
     path = path or CONFIG_PATH
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    cfg = dict(cfg)
+    # A pasted link can contain a temporary ticket. Persist only the fields
+    # the runner actually uses, even when saving from the ordinary task.
+    if cfg.get("custom_topic_url"):
+        try:
+            cfg["custom_topic_url"] = parse_topic_url(cfg["custom_topic_url"])[0]
+        except ValueError:
+            cfg["custom_topic_url"] = ""
+    _atomic_write(path, json.dumps(cfg, ensure_ascii=False, indent=2, allow_nan=False))
 
     env_file = env_path or os.path.join(base_dir(), '.env')
     lines: list[str] = []
@@ -109,9 +134,8 @@ def save_config(cfg: dict, path: str | None = None, env_path: str | None = None)
         f"USER_DATA_DIR={cfg.get('user_data_dir', DEFAULT_PROFILE_DIR)}",
     ]
     try:
-        with open(env_file, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(lines))
-    except Exception:
+        _atomic_write(env_file, '\n'.join(lines))
+    except OSError:
         # .env 只是兼容旧流程，写不进去不影响使用
         pass
 

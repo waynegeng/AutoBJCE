@@ -15,7 +15,7 @@
 4. **登录态快照**：站点的登录凭据在 Cookie 里，而"切换账号"是在同一个用户目录里
    退出旧账号（清 Cookie），旧凭据就此消失。因此退出前会把 cookie 另存一份
    ``auth_state.json`` 快照；切回来时若目录里已无凭据，就用快照恢复，
-   不必重新扫码。真正换了人（登录名不同）则立即删除旧快照，避免串号。
+   登录名不同的账号各自保存快照，恢复时优先匹配已选择的身份。
 
 本模块只负责"浏览器 + 登录态"，刷课逻辑在 :mod:`Shuake`。
 """
@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -109,30 +110,24 @@ def _person_key(user: dict | None) -> str:
 
 
 def _same_person(a: dict | None, b: dict | None) -> bool:
-    """判断两个用户信息是否指向同一个人。"""
-    keys_a = {
-        (a.get(f) or "").strip().lower()
-        for f in ("name", "userName")
-        if (a.get(f) or "").strip()
-    }
-    keys_b = {
-        (b.get(f) or "").strip().lower()
-        for f in ("name", "userName")
-        if (b.get(f) or "").strip()
-    }
-    return bool(keys_a & keys_b)
+    """Prefer distinct login names over potentially identical display names."""
+    if not a or not b:
+        return False
+    if a.get("userName") and b.get("userName"):
+        return _person_key(a) == _person_key(b)
+    return bool(a.get("name") and a["name"] == b.get("name"))
 
 
 def _person_state_path(
     account_id: str, person: dict | None, user_data_dir: str | None = None
 ) -> str:
-    """按人头存的登录态快照：`auth_state.<登录账号>.json`。
-
-    同一个槽位换过几个人就有几份快照，互不覆盖，切回谁都能直接复用。
-    """
-    key = re.sub(r"[^0-9A-Za-z_\-]", "_", _person_key(person or ""))
+    key = _person_key(person)
     if not key:
         return ""
+    # Preserve legacy ASCII filenames. Replacing non-ASCII names with
+    # underscores collapsed e.g. every two-character name into the same file.
+    if not re.fullmatch(r"[0-9a-z_-]{1,96}", key):
+        key = "id." + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
     return os.path.join(profile_dir(account_id, user_data_dir), f"auth_state.{key}.json")
 
 
@@ -419,7 +414,7 @@ class LoginSession:
         return profile_dir(self.account_id, self.user_data_dir)
 
     def is_open(self) -> bool:
-        return self.page is not None
+        return self.page is not None and not self.page.is_closed()
 
     async def launch(self, url: str = HOME_URL, *, restore_auth: bool = False) -> Any:
         """打开（或复用）浏览器窗口并进入首页。
@@ -450,7 +445,7 @@ class LoginSession:
                 user_data_dir=self.profile_dir,
             )
             self.context, self.page = await self._launched.open_page()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await self.close()
             raise
 
@@ -485,20 +480,28 @@ class LoginSession:
 
     # ── 登录态快照（跨"切换账号"保留登录信息） ───────────────────────────────
     def _state_candidates(self) -> list[str]:
-        """可用的快照文件，按"当前账号优先、其余按时间倒序"排列。"""
-        current_key = _person_key(self.user)
-        paths = [p for p in _all_state_paths(self.account_id, self.user_data_dir)
-                 if os.path.isfile(p)]
-
-        def sort_key(path: str) -> tuple[int, float]:
-            preferred = 0 if (current_key and current_key in os.path.basename(path).lower()) else 1
-            try:
-                stamp = os.path.getmtime(path)
-            except Exception:
-                stamp = 0.0
-            return (preferred, -stamp)
-
-        return sorted(paths, key=sort_key)
+        """Prefer the named account. Never fall through to a different person's recent snapshot."""
+        meta = read_profile_meta(self.account_id, self.user_data_dir)
+        preferred = self.user or meta
+        if not _person_key(preferred) and meta.get("accounts"):
+            preferred = meta["accounts"][0]
+        expected = _person_state_path(self.account_id, preferred, self.user_data_dir)
+        if expected and os.path.isfile(expected):
+            return [expected]
+        # Older versions wrote one unnamed file or used lossy filenames.
+        # Only consider these if there is no ambiguity in the account history.
+        if len(meta.get("accounts", [])) > 1:
+            return []
+        legacy = _state_path(self.account_id, self.user_data_dir)
+        candidates = []
+        if expected:
+            key = re.sub(r"[^0-9A-Za-z_\-]", "_", _person_key(preferred))
+            old = os.path.join(self.profile_dir, f"auth_state.{key}.json")
+            if os.path.isfile(old):
+                candidates.append(old)
+        if os.path.isfile(legacy):
+            candidates.append(legacy)
+        return candidates
 
     @staticmethod
     def _load_state_file(path: str) -> dict | None:
@@ -510,7 +513,9 @@ class LoginSession:
         if not isinstance(data, dict):
             return None
         # 没有任何有意义的 Cookie 就没必要恢复
-        if not any(c.get("name") for c in (data.get("cookies") or [])):
+        cookies = data.get("cookies")
+        if not isinstance(cookies, list) or not cookies or not all(
+                isinstance(c, dict) and c.get("name") for c in cookies):
             return None
         return data
 
@@ -525,8 +530,7 @@ class LoginSession:
         who = person or self.user
         path = _person_state_path(self.account_id, who, self.user_data_dir)
         if not path:
-            # 还不知道是谁，退回旧版单文件命名
-            path = _state_path(self.account_id, self.user_data_dir)
+            return False
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             await self.context.storage_state(path=path)
@@ -709,9 +713,9 @@ class LoginSession:
             if user:
                 write_profile_meta(self.account_id, user, self.user_data_dir)
                 # 校验通过顺手更新快照，供"切换账号"后切回来使用
-                self.context = _context
-                await self.capture_auth_state()
-                self.context = None
+                self.context, self.page = _context, page
+                await self.capture_auth_state(user)
+                self.context, self.page = None, None
             return user
         finally:
             try:
@@ -793,6 +797,7 @@ class SessionWorker:
         self._thread: _threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._current: asyncio.Task | None = None
+        self._submitted = self._current_serial = self._cancel_through = 0
         self._session: LoginSession | None = None
         # 登录用户目录根目录（由 GUI 配置决定，随命令一起传入）
         self._user_data_dir: str | None = None
@@ -825,27 +830,30 @@ class SessionWorker:
             command = await self._loop.run_in_executor(None, self._commands.get)
             if command is None:
                 return
-            name = command[0]
+            serial, name, args = command
             handler = getattr(self, f"_cmd_{name}", None)
             if handler is None:
                 self._emit({"type": "log", "message": f"[内部] 未知命令：{name}"})
                 continue
-            cancelled = False
             try:
-                self._current = asyncio.ensure_future(handler(*command[1:]))
+                self._current_serial = serial
+                # A click on Stop may arrive while the command is still in the queue.
+                if serial <= self._cancel_through:
+                    raise asyncio.CancelledError
+                self._current = asyncio.ensure_future(handler(*args))
                 await self._current
             except asyncio.CancelledError:
                 if self._stop_requested:
                     return
-                # 只是取消了当前操作（例如"取消登录"/"停止刷课"），继续处理后续命令
-                cancelled = True
                 self._emit({"type": "log", "message": ">>> 操作已取消。"})
+                self._emit({"type": "task_stopped" if name == "run_task" else "login_cancelled"})
             except Exception as exc:
                 self._emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+            else:
+                if name == "run_task":
+                    self._emit({"type": "task_finished"})
             finally:
                 self._current = None
-                if name == "run_task":
-                    self._emit({"type": "task_stopped" if cancelled else "task_finished"})
             if self._stop_requested:
                 return
 
@@ -858,12 +866,14 @@ class SessionWorker:
             self._session = None
 
     def submit(self, name: str, *args: Any) -> None:
-        self._commands.put((name, *args))
+        self._submitted += 1
+        self._commands.put((self._submitted, name, args))
 
     def cancel_current(self) -> None:
         """请求取消当前正在执行的操作（登录等待 / 刷课）。"""
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._cancel_current)
+        self._cancel_through = self._submitted
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._cancel_current, self._cancel_through)
 
     def stop(self) -> None:
         """请求取消当前操作并结束工作线程（关闭浏览器）。"""
@@ -871,8 +881,8 @@ class SessionWorker:
         self.cancel_current()
         self._commands.put(None)
 
-    def _cancel_current(self) -> None:
-        if self._current is not None and not self._current.done():
+    def _cancel_current(self, through: int) -> None:
+        if self._current_serial <= through and self._current is not None and not self._current.done():
             self._current.cancel()
 
     def _emit(self, event: dict) -> None:
@@ -929,6 +939,7 @@ class SessionWorker:
         # 上次的登录态还在（或已用快照恢复）→ 直接复用
         existing = await session.read_user()
         if existing:
+            session.user = existing
             write_profile_meta(account_id, existing, self._user_data_dir)
             await session.capture_auth_state(existing)
             self._emit(
@@ -971,8 +982,9 @@ class SessionWorker:
         await session.launch(restore_auth=True)
         user = await session.read_user()
         if user:
+            session.user = user
             write_profile_meta(account_id, user, self._user_data_dir)
-            await session.capture_auth_state()
+            await session.capture_auth_state(user)
             self._emit({"type": "login_state", "account_id": account_id, "state": "ok", "user": user})
             return user
         raise LoginRequiredError("保存的登录信息已失效（或该账号还没登录过），请点击「去登录」重新登录。")
@@ -1151,6 +1163,7 @@ class SessionWorker:
         # 说明清楚这次用的是谁：登录态绑在槽位目录上，正常不会串，
         # 但如果你在浏览器窗口里手动登录了别人，这里会如实打印出来。
         actual = session.user or {}
+        self._emit({"type": "task_started", "account_id": account_id})
         self._emit(
             {
                 "type": "log",
