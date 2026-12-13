@@ -103,21 +103,21 @@ class TopicRunTests(unittest.IsolatedAsyncioTestCase):
             [{"id": "b", "name": "B", "setType": 3}],
             [],
         ])
-        runner._simulate_click_to_play_course = AsyncMock(return_value=True)
+        runner._play_topic_course = AsyncMock(return_value=True)
         runner.check_user_core = AsyncMock()
         await runner._main_loop()
         self.assertEqual(runner._get_course_link.await_count, 3)
         self.assertTrue(all(c.args == TOPIC for c in runner._get_course_link.await_args_list))
-        self.assertEqual([c.args for c in runner._simulate_click_to_play_course.await_args_list],
+        self.assertEqual([(c.args[0]["name"], c.args[0]["setType"]) for c in runner._play_topic_course.await_args_list],
                          [("A", 1), ("B", 3)])
         runner.check_user_core.assert_not_awaited()
 
     async def test_repeated_course_not_played_twice(self):
         runner = Shuake(custom_topic=TOPIC, log_cb=Mock())
         runner._get_course_link = AsyncMock(return_value=[{"id": "a", "name": "A", "setType": 1}])
-        runner._simulate_click_to_play_course = AsyncMock(return_value=True)
+        runner._play_topic_course = AsyncMock(return_value=True)
         await runner._main_loop()
-        runner._simulate_click_to_play_course.assert_awaited_once_with("A", 1)
+        runner._play_topic_course.assert_awaited_once_with({"id": "a", "name": "A", "setType": 1})
 
     async def test_stale_first_entry_does_not_hide_next_course(self):
         runner = Shuake(custom_topic=TOPIC, log_cb=Mock())
@@ -125,9 +125,9 @@ class TopicRunTests(unittest.IsolatedAsyncioTestCase):
             {"id": "a", "name": "A", "setType": 1},
             {"id": "b", "name": "B", "setType": 3},
         ])
-        runner._simulate_click_to_play_course = AsyncMock(return_value=True)
+        runner._play_topic_course = AsyncMock(return_value=True)
         await runner._main_loop()
-        self.assertEqual([c.args for c in runner._simulate_click_to_play_course.await_args_list],
+        self.assertEqual([(c.args[0]["name"], c.args[0]["setType"]) for c in runner._play_topic_course.await_args_list],
                          [("A", 1), ("B", 3)])
 
     async def test_timer_stops_a_course_and_leaves_unrelated_popup_open(self):

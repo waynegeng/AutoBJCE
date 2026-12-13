@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import sys
@@ -21,6 +22,7 @@ from browser_launcher import PREF_AUTO, detect_browsers
 from custom_topic import parse_topic_hours, parse_topic_url
 from login import ACCOUNT_IDS, SessionWorker, display_name
 from app_config import (
+    APP_VERSION,
     DEFAULT_PROFILE_DIR,
     account_view,
     load_config,
@@ -194,7 +196,7 @@ class App(tk.Tk):
 
         ttk.Label(
             self,
-            text="© waynegeng  |  仅供内部学习交流使用，请勿用于商业或违规用途",
+            text=f"v{APP_VERSION}  |  © waynegeng  |  仅供内部学习交流使用，请勿用于商业或违规用途",
             foreground='gray',
             anchor='center',
         ).grid(row=4, column=0, columnspan=2, pady=(0, 6))
@@ -217,8 +219,15 @@ class App(tk.Tk):
         return f"{current:.1f} / {target:.1f} 学时 ({percent:.1f}%)"
 
     def _update_progress(self, mandatory_hours: float, optional_hours: float):
-        m_target = float(self._cfg.get('mandatory_target', 0) or 0)
-        o_target = float(self._cfg.get('optional_target', 0) or 0)
+        def target(key):
+            try:
+                return self._parse_target(str(self._cfg.get(key, 0) or 0), "目标学时")
+            except ValueError:
+                # Keep invalid saved input editable instead of crashing during startup.
+                return 0.0
+
+        m_target = target('mandatory_target')
+        o_target = target('optional_target')
 
         m_percent = 0.0 if m_target <= 0 else min(100.0, max(0.0, mandatory_hours / m_target * 100.0))
         o_percent = 0.0 if o_target <= 0 else min(100.0, max(0.0, optional_hours / o_target * 100.0))
@@ -236,6 +245,8 @@ class App(tk.Tk):
             v = float(s)
         except ValueError:
             raise ValueError(f"{label} 必须是数字")
+        if not math.isfinite(v):
+            raise ValueError(f"{label} 必须是有限数字")
         if v < 0:
             raise ValueError(f"{label} 不能为负数")
         return v
@@ -262,15 +273,19 @@ class App(tk.Tk):
     def _save(self):
         try:
             cfg = self._collect_fields()
+            if cfg["custom_topic_url"]:
+                cfg["custom_topic_url"] = parse_topic_url(cfg["custom_topic_url"])[0]
+            parse_topic_hours(cfg["custom_topic_hours"])
         except ValueError as e:
             messagebox.showwarning("输入有误", str(e))
             return
-        self._cfg = cfg
         try:
-            save_config(self._cfg)
+            save_config(cfg)
         except Exception as e:
             messagebox.showerror("保存失败", f"配置写入失败：{e}")
             return
+        self._cfg = cfg
+        self._topic_url_var.set(cfg["custom_topic_url"])
         self._refresh_profiles()
         self._append_log(">>> 配置已保存。\n")
 
@@ -323,6 +338,8 @@ class App(tk.Tk):
         for aid in ACCOUNT_IDS:
             self._row_widgets[aid]['action_btn'].config(state=state)
         self._cancel_btn.config(state='normal' if busy else 'disabled')
+        self._user_combo.config(state='disabled' if busy else 'readonly')
+        self._browser_combo.config(state='disabled' if busy else 'readonly')
 
     # ── 浏览器选择 ────────────────────────────────────────────────────────────
     def _refresh_browser_combo(self):
@@ -369,7 +386,7 @@ class App(tk.Tk):
             self._submit_login('login', account_id, hint)
 
     def _submit_login(self, command: str, account_id: str, hint: str):
-        if self._busy_account:
+        if self._busy_account or self._task_running:
             return
         self._cfg = self._safe_collect()
         self._set_busy(account_id, True)
@@ -418,6 +435,7 @@ class App(tk.Tk):
         if custom:
             try:
                 custom_topic = parse_topic_url(self._cfg['custom_topic_url'])
+                self._cfg['custom_topic_url'] = custom_topic[0]
                 custom_hours = parse_topic_hours(self._cfg.get('custom_topic_hours'))
             except ValueError as e:
                 messagebox.showwarning("输入有误", str(e))
@@ -468,8 +486,9 @@ class App(tk.Tk):
         self._start_btn.config(state='disabled')
         self._topic_start_btn.config(state='disabled')
         self._stop_btn.config(state='normal')
-        # 未登录时要等用户扫码，得留一个取消入口
-        self._cancel_btn.config(state='normal')
+        # Keep account changes out of the worker queue while a task is running.
+        # Until login finishes, “取消登录” must also work for an automatic login.
+        self._set_busy(account_id, True)
         self._worker.submit(
             'run_task',
             account_id,
@@ -527,6 +546,13 @@ class App(tk.Tk):
             if self._task_running:
                 self._finish_task()
             self._refresh_profiles()
+        elif kind == 'login_cancelled':
+            self._set_busy(None, False)
+            self._refresh_profiles()
+        elif kind == 'task_started':
+            self._cancel_btn.config(state='disabled')
+            self._busy_account = None
+            self._refresh_profiles()
         elif kind == 'task_finished':
             self._append_log(">>> 刷课任务已结束。\n")
             self._finish_task()
@@ -557,14 +583,14 @@ class App(tk.Tk):
 
         # 状态文案与按钮统一从磁盘摘要重算，避免界面与落盘信息不一致
         if state in ('ok', 'none', 'expired'):
+            if not self._task_running:
+                self._set_busy(None, False)
             self._refresh_profiles()
             if state == 'ok':
                 name = display_name(user) or '已登录'
                 self._append_log(f">>> {name} 登录成功。\n")
             elif state == 'none':
                 self._append_log(">>> 已退出登录（登录信息仍保留，下次可直接复用）。\n")
-            if not self._task_running:
-                self._set_busy(None, False)
             return
 
         if state == 'waiting':
