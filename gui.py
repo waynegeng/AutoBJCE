@@ -55,8 +55,6 @@ class App(tk.Tk):
         self._cfg = load_config()
         self._log_queue: queue.Queue = queue.Queue()
 
-        hours = self._cfg.get('custom_topic_hours')
-        self._topic_hours_var.set('' if hours is None else str(hours))
         self._browser_value = str(self._cfg.get('browser') or PREF_AUTO)
         self._user_data_dir = str(self._cfg.get('user_data_dir') or DEFAULT_PROFILE_DIR)
         self._detected_browsers = detect_browsers()
