@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import aiohttp
 
 # 新的 API 地址（根据你提供的请求 URL）
@@ -23,7 +25,6 @@ NEW_HEADERS = {
     'sec-fetch-site': 'same-origin',
     'terminal': 'pc',
     'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0',
-    'x-xsrf-token': 'd4a489f4-824b-4548-8862-891406ba0aad'
 }
 
 # 如果有其他默认参数，可在这里设置，这里仅说明 GET 方式下固定部分参数
@@ -139,22 +140,3 @@ async def Get_course_id(
 
         # print(course_messages)
     return course_messages
-
-
-
-
-# 示例调用（请在你的异步主函数中调用）
-if __name__ == "__main__":
-    import asyncio
-
-    async def main():
-        # 请传入实际的 cookie 信息，例如从浏览器复制：
-        cookie = "lang=zh_CN; XSRF-TOKEN=d4a489f4-824b-4548-8862-891406ba0aad; SESSION=4161639f-2559-4d1d-9abf-6824904047f3"
-        search_category = "zhengzhililun"  # 专题ID
-        page_size = 16
-        current_page = 1
-        courses = await Get_course_id(cookie, search_category, page_size, current_page)
-        for c in courses:
-            print(c)
-
-    asyncio.run(main())
