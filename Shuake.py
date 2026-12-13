@@ -33,6 +33,7 @@ class Shuake:
         browser_pref: str | None = None,
         session=None,
         login_timeout_sec: float = 180.0,
+        custom_topic: tuple[str, str] | None = None,
     ):
         """
         user: {"name": str, ...} 仅用于日志展示；登录态由 session / 浏览器决定
@@ -51,6 +52,7 @@ class Shuake:
         self.optional_target = float(optional_target or 0)
         self.browser_pref = browser_pref
         self.session = session
+        self.custom_topic = custom_topic
         self.login_timeout_sec = float(login_timeout_sec or 0)
         self._log = log_cb if log_cb else print
         self._progress_cb = progress_cb
@@ -112,6 +114,10 @@ class Shuake:
 
     async def _main_loop(self):
         """按目标学时在必修/选修之间自动切换，直到两类均达标或用户停止。"""
+        if self.custom_topic is not None:
+            await self._run_custom_topic(*self.custom_topic)
+            return
+
         current_kind = None  # 记录上一次刷的类型，尽量避免来回跳转
         while not self._stop:
             try:
@@ -168,6 +174,24 @@ class Shuake:
 
         if self._stop:
             self.log("已手动停止刷课。")
+
+    async def _run_custom_topic(self, url: str, channel_id: str):
+        self.log(f"开始自定义专题：{channel_id}")
+        attempted = set()
+        while not self._stop:
+            try:
+                course_id = await self._run_one_course(url, channel_id, attempted=attempted)
+            except NoRemainingCourseError:
+                self.log("没有找到可继续的课程；可在专题页面核对进度。")
+                return
+            except Exception as exc:
+                await self._recover_after_error(exc)
+                continue
+            if course_id is None:
+                self.log("本专题未能继续，请检查专题页面后重试。")
+                return
+            attempted.add(course_id)
+        self.log("已手动停止刷课。")
 
     # ── 登录 / 页面就绪 ───────────────────────────────────────────────────────
     async def _wait_login_ready(self, timeout_ms: int = 180000):
@@ -362,7 +386,7 @@ class Shuake:
         )
         return uncompleted_courses
 
-    async def _run_one_course(self, url: str, channel_id: str):
+    async def _run_one_course(self, url: str, channel_id: str, *, attempted=None):
         """在指定专题页面下刷一门未完成课程；若无剩余课程则抛 NoRemainingCourseError。"""
         uncompleted_courses = await self._get_course_link(url, channel_id)
         self.log(f"本链接剩余课程 {len(uncompleted_courses)} 门")
@@ -371,6 +395,10 @@ class Shuake:
             raise NoRemainingCourseError()
 
         current_course = uncompleted_courses[0]
+        course_id = current_course.get("id")
+        if attempted is not None and course_id in attempted:
+            self.log("课程列表仍返回同一门课，已停止以避免重复播放。")
+            return None
         course_name = current_course.get("name")
         progress = current_course.get("progress") or 0
         set_type = current_course.get("setType")
@@ -382,6 +410,7 @@ class Shuake:
             await self._close_and_return_to_main_window()
             return
         self.log(f"成功完成课程：《{course_name}》")
+        return course_id
 
     async def _simulate_click_to_play_course(self, course_name, set_type):
         try:

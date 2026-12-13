@@ -16,6 +16,7 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 
 from browser_launcher import PREF_AUTO, detect_browsers
+from custom_topic import parse_topic_url
 from login import ACCOUNT_IDS, SessionWorker, display_name
 from app_config import (
     DEFAULT_PROFILE_DIR,
@@ -132,6 +133,16 @@ class App(tk.Tk):
         self._o_progress_label = ttk.Label(goal_frame, text="--")
         self._o_progress_label.grid(row=2, column=2, columnspan=2, sticky='w', padx=4, pady=3)
 
+        self._topic_url_var = tk.StringVar()
+        ttk.Label(goal_frame, text="自定义专题链接:").grid(row=3, column=0, sticky='w', padx=6, pady=3)
+        ttk.Entry(goal_frame, textvariable=self._topic_url_var).grid(
+            row=3, column=1, columnspan=2, sticky='ew', padx=4, pady=3
+        )
+        self._topic_start_btn = ttk.Button(
+            goal_frame, text="刷此专题", command=lambda: self._start(custom=True)
+        )
+        self._topic_start_btn.grid(row=3, column=3, padx=4, pady=3)
+
         # ── 操作区 ────────────────────────────────────────────────────────────
         ctrl_frame = ttk.Frame(self)
         ctrl_frame.grid(row=2, column=0, columnspan=2, **pad)
@@ -180,6 +191,7 @@ class App(tk.Tk):
     def _load_fields(self):
         self._mandatory_var.set(str(self._cfg.get('mandatory_target', 0)))
         self._optional_var.set(str(self._cfg.get('optional_target', 0)))
+        self._topic_url_var.set(str(self._cfg.get('custom_topic_url') or ''))
         self._browser_value = str(self._cfg.get('browser') or PREF_AUTO)
         self._user_data_dir = str(self._cfg.get('user_data_dir') or DEFAULT_PROFILE_DIR)
         self._refresh_browser_combo()
@@ -227,6 +239,7 @@ class App(tk.Tk):
             ],
             "mandatory_target": self._parse_target(self._mandatory_var.get(), "必修目标学时"),
             "optional_target": self._parse_target(self._optional_var.get(), "选修目标学时"),
+            "custom_topic_url": self._topic_url_var.get().strip(),
             "browser": self._browser_value or PREF_AUTO,
             "user_data_dir": self._user_data_dir or DEFAULT_PROFILE_DIR,
         }
@@ -369,7 +382,7 @@ class App(tk.Tk):
         self._worker.cancel_current()
 
     # ── 刷课控制 ──────────────────────────────────────────────────────────────
-    def _start(self):
+    def _start(self, *, custom=False):
         """开始刷课。若该账号还没登录，会自动先引导登录，然后接着开始刷课。"""
         account_id = self._selected_account_id()
         if not account_id:
@@ -385,19 +398,33 @@ class App(tk.Tk):
 
         m_target = float(self._cfg['mandatory_target'])
         o_target = float(self._cfg['optional_target'])
-        if m_target <= 0 and o_target <= 0:
+        custom_topic = None
+        if custom:
+            try:
+                custom_topic = parse_topic_url(self._cfg['custom_topic_url'])
+            except ValueError as e:
+                messagebox.showwarning("输入有误", str(e))
+                return
+        elif m_target <= 0 and o_target <= 0:
             messagebox.showwarning("提示", "请至少设置一个大于 0 的目标学时（必修或选修）。")
             return
 
         view = account_view(account_id, self._user_data_dir)
-        save_config(self._cfg)
+        try:
+            save_config(self._cfg)
+        except OSError as e:
+            messagebox.showerror("保存失败", f"配置写入失败：{e}")
+            return
         browser_desc = (
             "自动检测" if (self._browser_value or '').lower() == PREF_AUTO else self._browser_value
         )
         who = view['name'] or "待登录"
+        target_desc = (
+            f"自定义专题 {custom_topic[1]}" if custom_topic else f"必修 {m_target} / 选修 {o_target}"
+        )
         self._append_log(
             f"\n>>> 开始刷课，登录用户：{who}（{self._account_label(account_id)}）；"
-            f"目标：必修 {m_target} / 选修 {o_target}\n"
+            f"目标：{target_desc}\n"
             f">>> 浏览器：{browser_desc}\n"
         )
 
@@ -413,11 +440,13 @@ class App(tk.Tk):
                 ),
                 browser_pref=self._browser_value or PREF_AUTO,
                 session=session,
+                custom_topic=custom_topic,
             )
             return self._shuake.start()
 
         self._task_running = True
         self._start_btn.config(state='disabled')
+        self._topic_start_btn.config(state='disabled')
         self._stop_btn.config(state='normal')
         # 未登录时要等用户扫码，得留一个取消入口
         self._cancel_btn.config(state='normal')
@@ -445,6 +474,7 @@ class App(tk.Tk):
         self._task_running = False
         self._shuake = None
         self._start_btn.config(state='normal')
+        self._topic_start_btn.config(state='normal')
         self._stop_btn.config(state='disabled')
         self._set_busy(None, False)
         self._refresh_profiles()
