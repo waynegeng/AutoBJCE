@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeout, async_playwright
 from browser_launcher import launch_chromium
+from class_topic import ClassCourseList, matches_class
 from getcourseid import Get_course_id
 from custom_topic import SITE_ORIGIN, PLAYER_ROUTE, is_class_player, is_class_url, parse_topic_hours
 import re
@@ -245,109 +246,77 @@ class Shuake:
         self.log("已手动停止刷课。")
 
     async def _run_class_topic(self, url: str, class_id: str):
-        """Use the real class UI, including the site's own course-opening click."""
+        """Navigate through the class UI. Never construct a player URL or replay a ticket."""
         page = self.page
-        native_cards = ".iv-classList-content .iv-whole.uit-data-list"
-        card_selector = native_cards + ":visible"
-        pager_selector = ".iv-classList-footer .ivu-page-next:not(.ivu-page-disabled)"
-        # A signature of the rendered titles distinguishes a fresh page from
-        # the old cards still on screen while the site fetches the next page.
-        titles_script = """selector => Array.from(document.querySelectorAll(selector),
-            el => (el.querySelector('.iv-whole-title') || el).textContent.trim())"""
         self.log("打开班级的「自学课程」列表…")
         stage = "打开班级详情"
         try:
-            if page.url != url:
-                await self._goto_with_retry(url)
-            stage = "切换到「自学课程」"
-            if not await self._open_class_list(page, card_selector):
-                return
-            stage = "读取课程列表"
-            for _ in range(100):
+            with ClassCourseList(page, class_id, self.log, lambda: self._stop) as courses:
                 if self._stop:
                     return
-                cards = page.locator(card_selector)
-                for index in range(await cards.count()):
-                    if self._stop:
+                if not matches_class(page.url, class_id):
+                    # The portal reuses the Vue component on a query-only change.
+                    # Remount it so we cannot pick up another class's old cards.
+                    changing_class = is_class_url(page.url)
+                    await self._goto_with_retry(url)
+                    if changing_class:
+                        await page.reload(wait_until="domcontentloaded", timeout=30000)
+                stage = "切换到「自学课程」"
+                titles = await courses.wait()
+                visited = set()
+                unavailable = 0
+                while titles and not self._stop:
+                    if tuple(titles) in visited:
+                        self.log("班级列表回到了已检查的页面，已停止以避免重复打开课程。")
                         return
-                    # Course completion can re-render the list; resolve the next
-                    # row from the live DOM, not a saved array of element handles.
-                    card = cards.nth(index)
-                    if not await card.count():
-                        break
-                    info = await card.evaluate("""card => {
-                        const title = card.querySelector('.iv-whole-title');
-                        const progress = card.querySelector('.iv-option-text');
-                        return [title && title.textContent.trim(), progress && progress.textContent];
-                    }""")
-                    title, progress_text = info
-                    progress = re.search(r"(\d+(?:\.\d+)?)\s*%", progress_text or "")
-                    if not title or not progress or float(progress.group(1)) >= 100:
-                        continue
-                    button = card.locator(
-                        ".uit-click-list.iv-whole-begin:not(.iv-whole-disabled),"
-                        ".uit-click-list.iv-whole-continue:not(.iv-whole-disabled)"
-                    )
-                    if await button.count() and await button.first.is_visible():
-                        if not await self._play_class_card(page, button.first, class_id, title):
+                    visited.add(tuple(titles))
+                    stage = "读取课程列表"
+                    for index, title in enumerate(titles):
+                        if self._stop or not matches_class(page.url, class_id):
                             return
-                next_button = await page.query_selector(pager_selector)
-                if not next_button or not await next_button.is_visible():
-                    self.log("已检查班级课程列表，学习进度以京网院页面为准。")
-                    return
-                stage = "翻到下一页"
-                previous = await page.evaluate(titles_script, native_cards)
-                async with page.expect_response(
-                    lambda response: "/api-classes/portal/onlineCourse?" in response.url
-                    and response.request.method == "GET", timeout=15000
-                ) as pending:
-                    await next_button.click(timeout=10000)
-                response = await pending.value
-                if not response.ok:
-                    self.log("班级课程翻页失败，已停止。")
-                    return
-                await response.finished()
-                await page.wait_for_function(
-                    """({selector, previous}) => {
-                        const titles = Array.from(document.querySelectorAll(selector),
-                            el => (el.querySelector('.iv-whole-title') || el).textContent.trim());
-                        return titles.length && JSON.stringify(titles) !== JSON.stringify(previous);
-                    }""",
-                    arg={"selector": native_cards, "previous": previous}, timeout=12000,
-                )
-                stage = "读取课程列表"
-            self.log("班级分页过多，已停止。")
+                        # Re-resolve from the current DOM after each player closes.
+                        card = courses.cards.nth(index)
+                        info = await card.evaluate("""card => {
+                            const title = card.querySelector('.iv-whole-title');
+                            const progress = card.querySelector('.iv-option-text');
+                            return [title && title.textContent.trim(), progress && progress.textContent];
+                        }""", timeout=5000)
+                        if not info[0]:
+                            unavailable += 1
+                            continue
+                        if info[0] != title:
+                            self.log("课程顺序已发生变化，已停止以免打开其他课程。请重新开始。")
+                            return
+                        progress = re.search(r"(\d+(?:\.\d+)?)\s*[%％]", info[1] or "")
+                        if progress and float(progress.group(1)) >= 100:
+                            continue
+                        button = card.locator(
+                            ".iv-whole-begin:visible:not(.iv-whole-disabled),"
+                            ".iv-whole-continue:visible:not(.iv-whole-disabled)"
+                        ).first
+                        if not progress or not await button.count() or not await button.is_enabled():
+                            unavailable += 1
+                            continue
+                        if not await self._play_class_card(page, button, class_id, title):
+                            return
+                    if not await courses.next_button.count():
+                        if unavailable:
+                            self.log(f"有 {unavailable} 门课程未开放或无法识别进度，已跳过。请核对班级权限和开课时间。")
+                        self.log("已检查班级课程列表，学习进度以京网院页面为准。")
+                        return
+                    stage = "翻到下一页"
+                    await courses.next_button.click(timeout=10000)
+                    titles = await courses.wait(previous=titles, timeout=20)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # 不打印 Playwright 原始异常：播放页面地址可能带临时会话票据。
+            # Do not include Playwright error text: player URLs can contain temporary tickets.
             if page.is_closed():
                 self.log(f"班级页面或浏览器已关闭，任务已停止（阶段：{stage}）。")
             else:
                 self.log(f"{stage}失败（{type(exc).__name__}），班级页已保留。")
         finally:
             self.page = page
-
-    async def _open_class_list(self, page, card_selector):
-        """Click the visible tab even if its course panel is already mounted but hidden."""
-        if await page.locator(card_selector).count():
-            return True
-        tab = page.locator('css=:visible:text-is("自学课程")').first
-        try:
-            await tab.click(timeout=15000)
-            self.log("已点击「自学课程」，等待课程列表显示。")
-            await page.wait_for_selector(card_selector, timeout=20000)
-            return True
-        except BrowserTimeout:
-            if page.is_closed():
-                raise
-            self.log("自动切换超时。可以在当前浏览器里手动点「自学课程」，程序会等待 40 秒。")
-            try:
-                await page.wait_for_selector(card_selector, timeout=40000)
-                return True
-            except BrowserTimeout:
-                self.log("仍未看到可见课程卡片，已停止。班级页面保留，可手动检查。")
-                return False
 
     async def _play_class_card(self, class_page, button, class_id: str, title: str) -> bool:
         player = None
