@@ -59,7 +59,7 @@ if (location.hash.startsWith('#/course/coursePlay?')) {
       render(2);
     };
   };
-  const openCourse = (btn) => {
+  window.openCourse = (btn) => {
     const title = btn.closest('.iv-whole').querySelector('.iv-whole-title').textContent;
     window.open('/#/course/coursePlay?classID=' + testClass + '&courseID=' +
                 encodeURIComponent(title) + '&ticket=synthetic-only');
