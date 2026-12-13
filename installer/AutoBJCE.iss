@@ -1,5 +1,5 @@
 ﻿#define AppName "AutoBJCE"
-#define AppVersion "3.2.1"
+#define AppVersion "3.2.2"
 #define AppPublisher "AutoBJCE"
 #define AppExeName "AutoBJCE.exe"
 

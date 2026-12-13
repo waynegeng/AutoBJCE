@@ -86,8 +86,9 @@ jobs:
           $nodeVersion = & $node.FullName --version
           if ($nodeVersion -notmatch '^v12\.') { throw "Unexpected driver Node version: $nodeVersion" }
           $toc = pyi-archive_viewer -l -r $exe
-          if ($LASTEXITCODE -ne 0 -or !($toc -match 'custom_topic') -or !($toc -match 'class_topic')) {
-            throw 'Topic module not bundled'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to read executable archive' }
+          foreach ($module in 'custom_topic', 'class_topic', 'playback') {
+            if (!($toc -match "'$module'")) { throw "Missing module $module in executable" }
           }
           $lookup = Get-Command ISCC.exe -ErrorAction SilentlyContinue
           if ($lookup) { $compiler = $lookup.Source }

@@ -32,6 +32,7 @@ a = Analysis(
         'Shuake',
         'getcourseid',
         'class_topic',
+        'playback',
         'custom_topic',
         # 浏览器探测用到的注册表读取（避免被误裁）
         'winreg',
