@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import math
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
@@ -62,3 +63,17 @@ def is_class_player(url: str, class_id: str) -> bool:
             and parts.path == "/" and route == PLAYER_ROUTE
             and params.get("classID") == [class_id]
             and len(params.get("courseID", [])) == 1)
+
+
+
+def parse_topic_hours(value) -> float | None:
+    """Optional elapsed wall-clock limit; it is not a platform credit target."""
+    if value is None or not str(value).strip():
+        return None
+    try:
+        hours = float(value)
+    except (ValueError, TypeError):
+        hours = 0
+    if not math.isfinite(hours) or not 1 <= hours * 3600 <= 168 * 3600:
+        raise ValueError("专题运行上限须在 1 秒至 168 小时之间（例如 1.5 小时）。")
+    return hours

@@ -51,7 +51,7 @@ if (location.hash.startsWith('#/course/coursePlay?')) {
     document.querySelector('#mount').innerHTML = '<div class="iv-classList-content">' +
       (n === 1 ? card('已学课程',100,'iv-whole-begin') +
         card('不可学课程',20,'iv-whole-begin iv-whole-disabled') +
-        card('第一门课程',0,'iv-whole-begin') : card('第二门课程',20,'iv-whole-continue')) +
+        card('第一门课程',0,'iv-whole-begin') + card('同页下一门',20,'iv-whole-continue') : card('第二页课程',20,'iv-whole-continue')) +
       '</div><div class="iv-classList-footer"><button id="next" class="ivu-page-next' +
       (n === 2 ? ' ivu-page-disabled' : '') + '">下一页</button></div>';
     document.querySelector('#next').onclick = async () => {
@@ -91,11 +91,18 @@ class ClassBrowserTests(unittest.IsolatedAsyncioTestCase):
                 runner = Shuake(custom_topic=(CLASS_URL, CLASS_ID), log_cb=logs.append)
                 runner.page = page
                 runner.context = context
-                runner._monitor_course_progress = AsyncMock()
+                async def complete_and_rerender(*args, **kwargs):
+                    await page.evaluate("""() => {
+                      const list = document.querySelector('.iv-classList-content');
+                      list.replaceWith(list.cloneNode(true));
+                    }""")
+                    return True
+
+                runner._monitor_course_progress = AsyncMock(side_effect=complete_and_rerender)
                 runner.check_user_core = AsyncMock()
                 await runner._main_loop()
                 self.assertEqual([c.args for c in runner._monitor_course_progress.await_args_list],
-                                 [("第一门课程",), ("第二门课程",)], logs)
+                                 [("第一门课程",), ("同页下一门",), ("第二页课程",)], logs)
                 runner.check_user_core.assert_not_awaited()
                 self.assertEqual(context.pages, [page])
                 self.assertFalse(any("synthetic-only" in line for line in logs))
