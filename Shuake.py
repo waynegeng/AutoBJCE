@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from playwright.async_api import async_playwright
 from browser_launcher import launch_chromium
 from getcourseid import Get_course_id

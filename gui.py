@@ -9,6 +9,8 @@
   下次启动可直接复用，无需重新扫码。
 """
 
+from __future__ import annotations
+
 import os
 import queue
 import sys

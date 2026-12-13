@@ -1,4 +1,6 @@
 """Parse a pasted BJCE course-list link."""
+from __future__ import annotations
+
 import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 
