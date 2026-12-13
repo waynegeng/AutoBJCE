@@ -37,13 +37,14 @@ AutoBJCE-京网院学习助手 是一个面向 Windows 的干部网络学院课�
 
 ## 运行环境要求
 
-- 操作系统：Windows 10/11（推荐）
+- 安装包：统一使用 `AutoBJCE-3.2.0-Windows-x64-Setup.exe`。最低目标系统为 Windows 7 SP1，面向 Windows 7/8/8.1/10/11 x64。不支持 32 位 Windows 或 ARM。
+- 请优先使用仍受支持的系统和浏览器。Win7 兼容意味着保留旧运行时，不意味着 Win7、旧浏览器或该运行时仍有安全更新。发布流程在 Windows Server 上验证；不代表逐个版本实机测试或保证京网院在旧浏览器中运行。
 - 浏览器：已安装任意 Chromium 内核浏览器（Chrome / Edge / Brave / Vivaldi / Opera / Chromium 等，自动探测，也可手动指定）
 - 网络：可正常访问 `bjce.bjdj.gov.cn`
 
 ## 最快使用方式（EXE）
 
-1. 打开 `dist/AutoBJCE/AutoBJCE.exe`（窗口标题为 `AutoBJCE-京网院学习助手`）。
+1. 安装并打开 AutoBJCE（窗口标题为 `AutoBJCE-京网院学习助手`）。升级前先退出旧版，直接覆盖安装，不用先卸载。旧的每用户版会继续使用原目录；两版都装过时默认更新原 Win7 兼容版所在目录，不自动合并或删除另一份账号资料。若登录态本身过期，仍需重新登录。
 2. 填写本年度期望的必修 / 选修目标学时，点「保存配置」。
 3. 在「刷课账号」里选一个槽位（如「账号1」），点「开始刷课」。
    - 该槽位还没登录时，程序会**自动打开浏览器窗口并弹出登录二维码**，
@@ -237,9 +238,10 @@ python gui.py
 
 ## 构建 EXE（PyInstaller）
 
-项目已提供 `build.spec`。
+项目已提供 `build.spec`。生成覆盖 Win7 SP1 的统一安装包时，请在 Windows x64 上用 Python 3.8.10 和 `requirements-windows.txt`（不是上面的开发依赖）。
 
 ```bash
+python -m pip install -r requirements-windows.txt
 python -m PyInstaller build.spec --distpath dist --workpath build_work --noconfirm
 ```
 
@@ -262,7 +264,7 @@ iscc installer/AutoBJCE.iss
 
 默认输出：
 
-- `installer/Output/AutoBJCE-Setup.exe`
+- `installer/Output/AutoBJCE-3.2.0-Windows-x64-Setup.exe`
 
 > 安装脚本会检查是否安装了任意 Chromium 内核浏览器；若未检测到会弹出提示，但允许继续安装。
 
