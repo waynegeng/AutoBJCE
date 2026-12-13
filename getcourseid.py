@@ -1,142 +1,137 @@
+"""Read BJCE's normal course-list response in the user's browser."""
 from __future__ import annotations
 
-import aiohttp
+import math
+from urllib.parse import parse_qs, urlsplit
 
-# 新的 API 地址（根据你提供的请求 URL）
-NEW_API_URL = "https://bjce.bjdj.gov.cn/api-course/portal/open/usercourse/listCourse"
-# 这个是服务器发送请求返回课程的url
-# https://bjce.bjdj.gov.cn/api-course/portal/open/usercourse/listCourse?searchCategoryID=xinshidaishoudufazhan&searchCourseName=&pageSize=16&currentPage=1&searchHasChild=1&lang=zh_CN
-# NEW_API_URL="https://bjce.bjdj.gov.cn/#/course/courseResources?activedIndex=3&id=xinshidaishoudufazhan"
+from playwright.async_api import TimeoutError as BrowserTimeout
 
-# 根据你提供的请求头信息，构造请求头（注意大小写及必填字段）
-NEW_HEADERS = {
-    'accept': 'application/json, text/plain, */*',
-    'accept-encoding': 'gzip, deflate, br, zstd',
-    'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
-    'cache-control': 'no-cache',
-    'connection': 'keep-alive',
-    'host': 'bjce.bjdj.gov.cn',
-    'referer': 'https://bjce.bjdj.gov.cn/',
-    'sec-ch-ua': '"Chromium";v="134", "Not:A-Brand";v="24", "Microsoft Edge";v="134"',
-    'sec-ch-ua-mobile': '?0',
-    'sec-ch-ua-platform': '"Windows"',
-    'sec-fetch-dest': 'empty',
-    'sec-fetch-mode': 'cors',
-    'sec-fetch-site': 'same-origin',
-    'terminal': 'pc',
-    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0',
-}
-
-# 如果有其他默认参数，可在这里设置，这里仅说明 GET 方式下固定部分参数
-BASE_PARAMS = {
-    'searchCategoryID': 'xinshidaishoudufazhan',  # 该参数就是你现在请求的专题ID
-    'searchCourseName': '',
-    'pageSize': 16,            # 根据实际情况，是否需要调大
-    'currentPage': 2,
-    'searchHasChild': 1,
-    'lang': 'zh_CN'
-}
+from custom_topic import SITE_ORIGIN
 
 
-async def Get_course_id(
-    cookie: str,
-    search_category: str,
-    page_size: int,
-    current_page: int,
-    client: dict | None = None,
-):
-    """
-    根据传入的 cookie、专题ID（search_category）、每页条数和当前页码，从接口获取课程列表数据。
-    获取课程的基本信息，包括 courseID、courseName、setType 等字段。
+_LIST_URL = SITE_ORIGIN + "/api-course/portal/open/usercourse/listCourse"
+ROWS = ".iv-template-every > ul > li"
+_NEXT = ".iv-classList-footer .iv-page-next:not(.iv-not-select):visible"
 
-    client: 可选，真实浏览器指纹，来自 Shuake._client_fingerprint()：
-            {"user_agent": str, "sec_ch_ua": str, "platform": str,
-             "mobile": bool, "xsrf_token": str}
-            传入后会覆盖 NEW_HEADERS 里写死的 UA / 客户端提示 / XSRF，
-            使请求头与当前实际使用的 Chromium 内核保持一致。
-            不传时行为与旧版一致（使用文件内的默认值）。
-    """
-    headers = NEW_HEADERS.copy()
-    # 将 cookie 填入 headers 内，注意必须包含所有有效的 Cookie 字段
-    headers['cookie'] = cookie
 
-    if client:
-        user_agent = client.get("user_agent")
-        if user_agent:
-            headers['user-agent'] = user_agent
-        sec_ch_ua = client.get("sec_ch_ua")
-        if sec_ch_ua:
-            headers['sec-ch-ua'] = sec_ch_ua
-        platform = client.get("platform")
-        if platform:
-            headers['sec-ch-ua-platform'] = f'"{platform}"'
-        headers['sec-ch-ua-mobile'] = '?1' if client.get("mobile") else '?0'
-        xsrf_token = client.get("xsrf_token")
-        if xsrf_token:
-            headers['x-xsrf-token'] = xsrf_token
+class CourseListError(Exception):
+    """The portal did not provide a usable list. This does not mean it ran out of courses."""
 
-    # 更新查询参数
-    params = BASE_PARAMS.copy()
-    params.update({
-        'searchCategoryID': search_category,  # 传入的专题ID
-        'pageSize': page_size,
-        'currentPage': current_page
-    })
-    
 
-    async with aiohttp.ClientSession() as session:
+def parse_courses(payload):
+    if not isinstance(payload, dict) or str(payload.get("code", 2000)) not in ("2000", "0", "200"):
+        raise CourseListError("专题课程请求未成功，请核对登录状态和专题权限。")
+    rows = payload.get("data")
+    if payload.get("success") is False or not isinstance(rows, list):
+        raise CourseListError("未能读取专题课程列表，请检查网页提示。")
+    result = []
+    for index, row in enumerate(rows):
+        if (not isinstance(row, dict) or not row.get("courseID")
+                or not isinstance(row.get("courseName"), str) or not row["courseName"].strip()):
+            raise CourseListError("专题课程信息不完整，已停止以避免误选课程。")
+        user_course = row.get("userCourse") or {}
+        if not isinstance(user_course, dict):
+            raise CourseListError("专题学习记录格式异常，请检查网页。")
+        progress = row.get("learningProgress")
+        if progress is None:
+            progress = user_course.get("learningProgress")
         try:
-            async with session.get(NEW_API_URL, headers=headers, params=params) as response:
-                if response.status != 200:
-                    print(f"API请求失败，状态码: {response.status}")
-                    return []
-                json_resp = await response.json(encoding='utf-8')
-        except Exception as e:
-            print(f"请求过程中出现异常: {e}")
-            return []
-
-    # 根据返回的数据格式进行解析，假设最外层为 "data"，为一个列表
-    courses = json_resp.get("data", [])
-    course_messages = []
-    
-
-    for course in courses:
-        # 检查必要字段：courseID 和 courseName
-        user_name = course.get("userName")
-        course_id = course.get("courseID")
-        course_name = course.get("courseName")
-        set_type = course.get("setType")  # 提取 setType 字段
-        if not course_id or not course_name or set_type is None:
-            print("课程数据缺少必要字段，跳过此条记录")
+            progress = float(progress or 0)
+        except (ValueError, TypeError) as exc:
+            raise CourseListError("无法读取专题课程进度。") from exc
+        if not math.isfinite(progress) or not 0 <= progress <= 1:
+            raise CourseListError("专题课程进度格式异常，请检查网页。")
+        passed = str(row.get("passState", user_course.get("passState"))) == "1"
+        if progress >= 1 or passed:
             continue
+        result.append({
+            "index": index, "id": str(row["courseID"]), "name": row["courseName"].strip(),
+            "progress": progress, "setType": row.get("setType"),
+        })
+    return result
 
-        # 优先使用外层的学习进度；若为空，则尝试从 userCourse 字段中获取
-        progress = course.get("learningProgress")
-        if progress is None and course.get("userCourse"):
-            progress = course["userCourse"].get("learningProgress")
-        set_type = course.get("setType")      
-        # 优先使用外层的课程时长；若为空，则尝试从 userCourse 字段中获取
-        duration = course.get("courseDuration")
-        if duration is None and course.get("userCourse"):
-            duration = course["userCourse"].get("courseDuration")  # 注意这里对应字段名可能是 courseDuration
-            if duration is None:  # 如果外层和 userCourse 均没有 courseDuration，尝试获取 learningDuration
-                duration = course["userCourse"].get("learningDuration")
-        progress = progress or 0
-        # 构建最终返回的课程信息，增加 setType 字段
-        if progress < 0.8:  # 仅当 progress 小于 0.8 时才处理
-            course_info = {
-                "user": user_name,
-                "id": course_id,
-                "name": course_name.strip(),
-                "progress": progress,
-                "duration": duration,
-                "courseCode": course.get("courseCode"),
-                "courseIntroduction": course.get("courseIntroduction"),
-                "courseYear": course.get("courseYear"),
-                "coverImage": course.get("coverImage"),
-                "setType": set_type  # 新增的字段
-            }
-            course_messages.append(course_info)
 
-        # print(course_messages)
-    return course_messages
+def _for_page(response, channel_id, number):
+    url = response.url
+    if response.request.method != "GET" or not url.startswith(_LIST_URL + "?"):
+        return False
+    params = parse_qs(urlsplit(url).query, keep_blank_values=True)
+    return (params.get("searchCategoryID") == [channel_id]
+            and params.get("currentPage") == [str(number)])
+
+
+class TopicCatalog:
+    """Follow the site's own controls. No copying cookies or constructing a second client."""
+
+    def __init__(self, page, channel_id):
+        self.page = page
+        self.channel_id = channel_id
+        self.number = 0
+        self.courses = []
+        self.seen = set()
+        self.has_rows = False
+
+    async def _read(self, button):
+        number = self.number + 1
+        async with self.page.expect_response(
+            lambda r: _for_page(r, self.channel_id, number), timeout=20000
+        ) as pending:
+            await button.click(timeout=5000)
+        response = await pending.value
+        if response.status in (401, 403):
+            raise CourseListError("登录失效或无权查看该专题，请重新登录或核对账号。")
+        if not response.ok:
+            raise ConnectionError(f"课程列表请求失败（HTTP {response.status}）。")
+        try:
+            payload = await response.json()
+        except ValueError as exc:
+            raise CourseListError("课程列表返回格式异常，请检查登录状态。") from exc
+        courses = parse_courses(payload)
+        rows = payload["data"]
+        signature = tuple(str(row["courseID"]) for row in rows)
+        if signature in self.seen:
+            raise CourseListError("专题翻页后课程没有变化，已停止以避免重复播放。")
+        self.seen.add(signature)
+        if rows:
+            # Images load asynchronously. The old cards can outlive the response.
+            try:
+                ready = await self.page.wait_for_function(
+                    """({selector, titles}) => {
+                        const rows = Array.from(document.querySelectorAll(selector));
+                        return rows.length === titles.length && rows.every((row, i) => {
+                            const title = row.querySelector('.iv-zhezhao-courseName');
+                            return title && !row.querySelector('.iv-bao') &&
+                                   title.textContent.trim() === titles[i];
+                        });
+                    }""",
+                    arg={"selector": ROWS, "titles": [r["courseName"].strip() for r in rows]},
+                    timeout=12000,
+                )
+                await ready.dispose()
+            except BrowserTimeout as exc:
+                raise CourseListError("专题列表与网页显示不一致，请检查是否选中了「全部课程」。") from exc
+        self.number = number
+        self.courses = courses
+        self.has_rows = bool(rows)
+
+    async def available(self, attempted):
+        if not self.number:
+            # On mount the site loads both packages and courses. Whichever
+            # response finishes last wins. Explicitly select the course view.
+            dropdown = self.page.locator(".iv-other-title-sel .ivu-select-selection:visible").first
+            try:
+                await dropdown.click(timeout=15000)
+            except BrowserTimeout as exc:
+                raise CourseListError("未找到专题筛选框，请确认账号已登录并检查专题页面。") from exc
+            option = self.page.locator(
+                '.iv-other-title-sel .ivu-select-dropdown-list li:visible:text-is("全部课程")'
+            ).first
+            await self._read(option)
+        while True:
+            available = [c for c in self.courses if c["id"] not in attempted]
+            if available or not self.has_rows:
+                return available
+            button = self.page.locator(_NEXT).first
+            if not await button.count():
+                return []
+            await self._read(button)

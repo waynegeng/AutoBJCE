@@ -47,23 +47,29 @@ def parse_topic_url(value: str) -> tuple[str, str]:
         pairs.insert(0, ("activedIndex", indexes[0]))
     return "https://bjce.bjdj.gov.cn/#/course/courseResources?" + urlencode(pairs), ids[0]
 
+
 def is_class_url(url: str) -> bool:
     return url.startswith(f"{SITE_ORIGIN}/#{CLASS_ROUTE}?")
 
 
-def is_class_player(url: str, class_id: str) -> bool:
-    """Only accept the site's real course player opened by the class page."""
+def is_course_player(url: str, *, class_id: str | None = None, course_id: str | None = None) -> bool:
+    """Accept one identified player on BJCE. Never inspect or return its ticket."""
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
     route, _, query = parts.fragment.partition("?")
-    params = parse_qs(query)
+    params = parse_qs(query, keep_blank_values=True)
+    ids = params.get("courseID", [])
     return (parts.scheme == "https" and parts.netloc == "bjce.bjdj.gov.cn"
-            and parts.path == "/" and route == PLAYER_ROUTE
-            and params.get("classID") == [class_id]
-            and len(params.get("courseID", [])) == 1)
+            and parts.path == "/" and not parts.query and route == PLAYER_ROUTE
+            and len(ids) == 1 and bool(ids[0].strip())
+            and (course_id is None or ids == [course_id])
+            and (class_id is None or params.get("classID") == [class_id]))
 
+
+def is_class_player(url: str, class_id: str) -> bool:
+    return is_course_player(url, class_id=class_id)
 
 
 def parse_topic_hours(value) -> float | None:
