@@ -2,6 +2,8 @@ name: Unified Windows x64 installer
 on:
   push:
     branches: [main, build/unified-windows]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,9 +21,15 @@ jobs:
           architecture: x64
       - name: Install legacy build dependencies
         run: python -m pip install -r requirements-windows.txt
-      - name: Run tests on Python 3.8
-        run: python -m unittest discover -s tests -v
-      - name: Test the legacy driver and a local browser page
+      - name: Check release version
+        shell: pwsh
+        run: |
+          $version = python -c "from app_config import APP_VERSION; print(APP_VERSION)"
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $expected = '#define AppVersion "' + $version + '"'
+          if ((Get-Content installer/AutoBJCE.iss) -cnotcontains $expected) { throw 'Installer version mismatch' }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Run all tests with the legacy driver and local Edge
         shell: pwsh
         run: |
           $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -49,7 +57,7 @@ jobs:
           asyncio.run(main())
           '@ | python -
           if ($LASTEXITCODE -ne 0) { throw 'Browser driver check failed' }
-          python -m unittest discover -s tests -p test_class_topic.py -v
+          python -m unittest discover -s tests -v
       - name: Build Windows executable
         run: python -m PyInstaller build.spec --distpath dist --workpath build_work --noconfirm
       - name: Build the unified installer
@@ -78,7 +86,9 @@ jobs:
           $nodeVersion = & $node.FullName --version
           if ($nodeVersion -notmatch '^v12\.') { throw "Unexpected driver Node version: $nodeVersion" }
           $toc = pyi-archive_viewer -l -r $exe
-          if ($LASTEXITCODE -ne 0 -or !($toc -match 'custom_topic')) { throw 'Custom topic module not bundled' }
+          if ($LASTEXITCODE -ne 0 -or !($toc -match 'custom_topic') -or !($toc -match 'class_topic')) {
+            throw 'Topic module not bundled'
+          }
           $lookup = Get-Command ISCC.exe -ErrorAction SilentlyContinue
           if ($lookup) { $compiler = $lookup.Source }
           else { $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
@@ -94,7 +104,7 @@ jobs:
       - name: Test install and GUI on Windows runner
         shell: pwsh
         run: |
-          $file = 'AutoBJCE-3.2.0-Windows-x64-Setup.exe'
+          $file = "AutoBJCE-$env:APP_VERSION-Windows-x64-Setup.exe"
           $setup = (Resolve-Path $file).Path
           function Install-And-Check([string]$dir, [string[]]$setupArgs) {
             $p = Start-Process $setup -ArgumentList $setupArgs -Wait -PassThru
@@ -148,7 +158,7 @@ jobs:
             Set-ItemProperty -Path $test.key -Name 'InstallLocation' -Value $dir
             # No /DIR override: verify that the installer itself finds the old path.
             Install-And-Check $dir $quiet
-            if ((Get-ItemProperty -Path $test.key).DisplayVersion -ne '3.2.0') {
+            if ((Get-ItemProperty -Path $test.key).DisplayVersion -ne $env:APP_VERSION) {
               throw "Wrong uninstall entry for $($test.name) upgrade"
             }
             if ((Get-FileHash $config).Hash -ne $configHash -or (Get-FileHash $marker).Hash -ne $profileHash) {
@@ -159,9 +169,9 @@ jobs:
           "$hash  $file" | Set-Content -Encoding utf8 SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AutoBJCE-3.2.0-Windows-x64-Setup
+          name: AutoBJCE-${{ env.APP_VERSION }}-Windows-x64-Setup
           path: |
-            AutoBJCE-3.2.0-Windows-x64-Setup.exe
+            AutoBJCE-${{ env.APP_VERSION }}-Windows-x64-Setup.exe
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30

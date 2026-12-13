@@ -1,5 +1,5 @@
-#define AppName "AutoBJCE"
-#define AppVersion "3.2.0"
+﻿#define AppName "AutoBJCE"
+#define AppVersion "3.2.1"
 #define AppPublisher "AutoBJCE"
 #define AppExeName "AutoBJCE.exe"
 
@@ -12,7 +12,7 @@ AppPublisher={#AppPublisher}
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 OutputDir=Output
-OutputBaseFilename=AutoBJCE-3.2.0-Windows-x64-Setup
+OutputBaseFilename={#AppName}-{#AppVersion}-Windows-x64-Setup
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
@@ -28,7 +28,7 @@ Name: "chinesesimp"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\AutoBJCE\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\AutoBJCE\*"; DestDir: "{app}"; Excludes: "userdata\*,config.json,.env,*.tmp"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

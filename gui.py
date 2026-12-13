@@ -22,6 +22,7 @@ from browser_launcher import PREF_AUTO, detect_browsers
 from custom_topic import parse_topic_hours, parse_topic_url
 from login import ACCOUNT_IDS, SessionWorker, display_name
 from app_config import (
+    APP_VERSION,
     DEFAULT_PROFILE_DIR,
     account_view,
     load_config,
@@ -195,7 +196,7 @@ class App(tk.Tk):
 
         ttk.Label(
             self,
-            text="© waynegeng  |  仅供内部学习交流使用，请勿用于商业或违规用途",
+            text=f"v{APP_VERSION}  |  © waynegeng  |  仅供内部学习交流使用，请勿用于商业或违规用途",
             foreground='gray',
             anchor='center',
         ).grid(row=4, column=0, columnspan=2, pady=(0, 6))
