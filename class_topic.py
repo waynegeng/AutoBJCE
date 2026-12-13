@@ -28,7 +28,10 @@ _READ_LIST = r"""cards => {
     const find = selector => Array.from(document.querySelectorAll(selector)).find(visible);
     const header = document.querySelector('.iv-classDetail-header-left-text .iv-fs-20');
     const detail = find('.iv-cd-detail');
-    const active = find('.iv-cd-content-left .iv-tab-top .active-li, .iv-tab-top .active-li, [role=tab][aria-selected=true]');
+    // Comma-separated selectors return the first match in document order.
+    // An unrelated selected tab in the site header must not win over this class.
+    const active = find('.iv-cd-content-left .iv-tab-top .active-li')
+        || find('.iv-tab-top .active-li') || find('[role=tab][aria-selected=true]');
     const panel = find('.iv-classList-content');
     const selected = !!(active && active.textContent.trim() === '自学课程');
     const empty = panel && (Array.from(panel.querySelectorAll('h1.iv-text-center > img, .ivu-empty')).some(visible)

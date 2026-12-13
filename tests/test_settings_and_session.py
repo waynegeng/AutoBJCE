@@ -62,6 +62,43 @@ class SettingsTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_waits_for_new_login_even_if_display_names_match(self):
+        with tempfile.TemporaryDirectory() as folder:
+            previous = {"name": "同名", "userName": "first"}
+            current = {"name": "同名", "userName": "second"}
+            session = LoginSession("account-1", user_data_dir=folder, log=lambda msg: None)
+            session.launch = AsyncMock()
+            session.logout = AsyncMock()
+            session.read_user = AsyncMock(side_effect=[previous, previous, current, previous, current])
+            session.open_login_modal = AsyncMock()
+            session.capture_auth_state = AsyncMock()
+            worker = SessionWorker(lambda event: None)
+            worker._user_data_dir = folder
+            worker._get_session = AsyncMock(return_value=session)
+            with patch("login.asyncio.sleep", new_callable=AsyncMock):
+                user = await worker._do_switch(session.account_id, "auto")
+            self.assertEqual(user, current)
+            self.assertEqual(session.read_user.await_count, 5)
+            session.capture_auth_state.assert_awaited_once_with(current)
+
+    async def test_reopen_after_closing_the_managed_tab_preserves_other_tabs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = LoginSession("account-1", user_data_dir=folder)
+            context = session.context = Mock()
+            new_page = Mock()
+            context.new_page = AsyncMock(return_value=new_page)
+            new_page.goto = AsyncMock()
+            session._launched = Mock()
+            session._launched.close = AsyncMock()
+            session._playwright = Mock()
+            session._playwright.stop = AsyncMock()
+            with patch("login._read_page_user", new_callable=AsyncMock, return_value={"ok": False}), \
+                    patch("playwright.async_api.async_playwright", side_effect=AssertionError("relaunch")):
+                self.assertIs(await session.launch(), new_page)
+            session._launched.close.assert_not_awaited()
+            context.new_page.assert_awaited_once()
+            new_page.goto.assert_awaited_once()
+
     async def test_cancel_before_start_does_not_cancel_next_task(self):
         events = []
         worker = SessionWorker(events.append)

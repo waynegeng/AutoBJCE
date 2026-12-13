@@ -31,6 +31,9 @@ window.clicks = [];
 window.wrong = false;
 const thisClass = new URLSearchParams(location.hash.split('?')[1]).get("classID");
 const mode = "MODE";
+if (mode === "otherTabs") {
+  document.body.insertAdjacentHTML("afterbegin", '<div role="tab" aria-selected="true">站点导航</div>');
+}
 function select(tab) {
   intro.classList.toggle('active-li', tab === intro);
   target.classList.toggle('active-li', tab === target);
@@ -126,6 +129,9 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reselects_when_site_resets_to_detail(self):
         await self.run_case("reset", [True, True])
+
+    async def test_site_navigation_tab_does_not_hide_the_selected_class_tab(self):
+        await self.run_case("otherTabs", [True])
 
     async def test_does_not_click_an_already_open_list(self):
         await self.run_case("ready", [])

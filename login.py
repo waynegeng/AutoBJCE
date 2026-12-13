@@ -432,26 +432,34 @@ class LoginSession:
                 pass
             return self.page
 
-        self._log(f"[登录] 正在打开浏览器窗口（登录信息目录：{self.profile_dir}）")
-        _touch_marker(self.account_id, self.user_data_dir)
-        self._playwright = await async_playwright().start()
-        try:
-            self._launched = await launch_chromium(
-                self._playwright,
-                preferred=self.browser_pref,
-                headless=self.headless,
-                args=["--mute-audio"],
-                log=self._log,
-                user_data_dir=self.profile_dir,
-            )
-            self.context, self.page = await self._launched.open_page()
-        except (Exception, asyncio.CancelledError):
-            await self.close()
-            raise
-
+        self.page = None
         restored = False
-        if restore_auth:
-            restored = await self._restore_auth_state()
+        if self.context is not None:
+            # The user may close only the managed tab. Another browser process
+            # cannot acquire the same profile while the original one is alive.
+            try:
+                self.page = await self.context.new_page()
+            except Exception:
+                await self.close()
+        if self.page is None:
+            self._log(f"[登录] 正在打开浏览器窗口（登录信息目录：{self.profile_dir}）")
+            _touch_marker(self.account_id, self.user_data_dir)
+            self._playwright = await async_playwright().start()
+            try:
+                self._launched = await launch_chromium(
+                    self._playwright,
+                    preferred=self.browser_pref,
+                    headless=self.headless,
+                    args=["--mute-audio"],
+                    log=self._log,
+                    user_data_dir=self.profile_dir,
+                )
+                self.context, self.page = await self._launched.open_page()
+                if restore_auth:
+                    restored = await self._restore_auth_state()
+            except (Exception, asyncio.CancelledError):
+                await self.close()
+                raise
 
         self.page.on("close", self._on_page_closed)
         try:
@@ -475,8 +483,9 @@ class LoginSession:
             pass
         return self.page
 
-    def _on_page_closed(self, *_args: Any) -> None:
-        self.page = None
+    def _on_page_closed(self, page: Any = None) -> None:
+        if page is None or self.page is page:
+            self.page = None
 
     # ── 登录态快照（跨"切换账号"保留登录信息） ───────────────────────────────
     def _state_candidates(self) -> list[str]:
@@ -614,38 +623,31 @@ class LoginSession:
         timeout_sec: float = LOGIN_WAIT_SEC,
         *,
         on_tick: Callable[[float], None] | None = None,
-        exclude: set[str] | None = None,
+        previous_user: dict | None = None,
     ) -> dict:
         """等待用户在浏览器窗口里完成登录，返回登录用户信息。
 
-        exclude 中的名字会被忽略（用于"切换账号"时排除切换前的那个账号）。
+        换账号时排除旧账号。两个不同的登录账号可以使用同一显示姓名。
         """
-        excluded = {name.strip() for name in (exclude or set()) if name}
-        deadline = time.time() + timeout_sec
-        last_notice = 0.0
-        while time.time() < deadline:
-            user = await self.read_user()
-            if user and not (self._identities(user) & excluded):
+        deadline = time.monotonic() + timeout_sec
+        last_notice = None
+        while time.monotonic() < deadline:
+            user = await self.read_user(trusted_only=bool(previous_user))
+            if user and not _same_person(user, previous_user):
                 self.user = user
                 write_profile_meta(self.account_id, user, self.user_data_dir)
                 return user
 
-            remain = int(deadline - time.time())
+            now = time.monotonic()
+            remain = max(0, int(deadline - now))
             if on_tick is not None:
                 on_tick(remain)
-            if time.time() - last_notice > 60:
+            if last_notice is None or now - last_notice > 60:
                 self._log(f"[登录] 等待登录中…（剩余 {remain // 60} 分 {remain % 60} 秒）")
-                last_notice = time.time()
+                last_notice = now
             await asyncio.sleep(2)
 
         raise TimeoutError(f"等待登录超时（{int(timeout_sec)} 秒）")
-
-    @staticmethod
-    def _identities(user: dict | None) -> set[str]:
-        """一个人可能同时有姓名和登录账号，两种写法都算同一个人。"""
-        if not user:
-            return set()
-        return {v.strip() for v in (user.get("name"), user.get("userName")) if v and v.strip()}
 
     async def open_login_modal(self) -> bool:
         """点击页头"请登录"唤起登录弹窗，方便用户直接扫码。"""
@@ -1015,10 +1017,9 @@ class SessionWorker:
 
         # 退出可能要等页面重绘才生效，这里确认一下；同时排除切换前的账号，
         # 避免"旧登录态还没失效"时被误判成切换成功。
-        exclude = LoginSession._identities(previous)
         for _ in range(10):
             current = await session.read_user(trusted_only=True)
-            if not current or not (LoginSession._identities(current) & exclude):
+            if not _same_person(current, previous):
                 break
             await asyncio.sleep(1.5)
         else:
@@ -1036,7 +1037,7 @@ class SessionWorker:
         def tick(remain: int) -> None:
             self._emit({"type": "login_wait", "account_id": account_id, "remain": remain})
 
-        user = await session.wait_for_login(on_tick=tick, exclude=exclude)
+        user = await session.wait_for_login(on_tick=tick, previous_user=previous)
         # 换人后只更新"当前是谁"，历史账号与它们的登录态快照都留着，
         # 所以下次不管想用谁，点一下就能进去，不必重新扫码。
         write_profile_meta(account_id, user, self._user_data_dir)
