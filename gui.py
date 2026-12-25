@@ -15,6 +15,15 @@ import math
 import os
 import queue
 import sys
+
+# Tcl 8.6.9 on Windows may convert absolute environment paths through the
+# legacy ANSI code page. Use relative resource paths in the frozen application
+# so it also starts from directories outside that code page.
+if sys.platform == 'win32' and getattr(sys, 'frozen', False):
+    os.chdir(sys._MEIPASS)
+    os.environ['TCL_LIBRARY'] = 'tcl'
+    os.environ['TK_LIBRARY'] = 'tk'
+
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 
