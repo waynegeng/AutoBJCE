@@ -2,19 +2,19 @@
 
 AutoBJCE 是一款 Windows 桌面工具，使用 Python、Tk 和 Playwright 打开北京干部网络学院的课程。你可以按年度学时目标学习，也可以指定已加入的班级或专题。
 
-[下载最新版 Windows x64 安装包](https://github.com/waynegeng/AutoBJCE/releases/latest) · [查看发布记录](https://github.com/waynegeng/AutoBJCE/releases)
+[下载最新版 Windows x64 便携版](https://github.com/waynegeng/AutoBJCE/releases/latest) · [查看发布记录](https://github.com/waynegeng/AutoBJCE/releases)
 
-## 安装和升级
+## 使用和升级
 
-1. 先退出旧版 AutoBJCE，再运行 `AutoBJCE-3.2.3-Windows-x64-Setup.exe`。直接覆盖安装，无需卸载。
-2. 打开「AutoBJCE-京网院学习助手」，确认窗口底部显示 `v3.2.3`。
+1. 下载 `AutoBJCE-3.2.4-Windows-x64-Portable.zip`，完整解压到一个可写的目录。
+2. 双击解压后的 `AutoBJCE/AutoBJCE.exe` 即可使用，无需安装或管理员权限。确认窗口底部显示 `v3.2.4`。
 3. 从「刷课账号」中选择账号。首次使用或会话过期时，请在程序打开的浏览器里自行登录。验证码和扫码都由本人完成。
 
-安装程序沿用原来的每用户安装目录，保留配置及浏览器资料。如果普通版和 Win7 兼容版都装过，默认更新兼容版所在的目录。另一份账号资料不会被合并或删除。若打开的仍是旧版，请检查快捷方式指向的目录。
+程序的配置及账号资料保存在 EXE 同级目录，请保留整个 `AutoBJCE` 文件夹。以后升级时，先退出程序，再将新版 ZIP 解压到原 `AutoBJCE` 文件夹的上一级目录，覆盖同名文件即可保留原有资料。若从旧的安装版迁移，先退出旧程序，再从原程序目录（通常为 `%LOCALAPPDATA%\Programs\AutoBJCE`，也可通过旧快捷方式查找）复制 `config.json`、`.env` 和 `userdata` 到新便携版的 EXE 同级目录（存在才复制）。再次登录可能仍需扫码。自定义资料目录请按原配置迁移。
 
-本版面向 Windows 7 SP1 至 Windows 11 x64。请优先使用仍受支持的系统和浏览器。兼容构建保留旧运行时，在 Windows Server 上检查依赖、安装和升级流程。各版本 Windows 和老版浏览器的实际兼容性仍取决于本机环境。
+本版面向 Windows 7 SP1 至 Windows 11 x64。请优先使用仍受支持的系统和浏览器。兼容构建保留旧运行时，在 Windows Server 上检查依赖、解压启动和升级流程。各版本 Windows 和老版浏览器的实际兼容性仍取决于本机环境。
 
-还需要能访问 `bjce.bjdj.gov.cn` 的 Chromium 浏览器，如 Chrome、Edge 或 Brave。安装包内含自动化驱动，浏览器由用户自行安装。
+还需要能访问 `bjce.bjdj.gov.cn` 的 Chromium 浏览器，如 Chrome、Edge 或 Brave。便携版已包含 Python 运行时及自动化驱动，浏览器由用户自行安装。
 
 ## 选择学习方式
 
@@ -62,7 +62,7 @@ AutoBJCE 是一款 Windows 桌面工具，使用 Python、Tk 和 Playwright 打�
 | 出现「自动停止播放」 | 查看日志是否显示「已恢复播放」。若未恢复，请检查弹窗，或手动点击当前播放器左下角的播放键。 |
 | 播放器关闭、报错或连续 3 分钟没有进展 | 程序会停止，保留仍打开的页面供检查。中断不会被记为播放成功。 |
 | 一般专题或首页出现临时网络异常 | 程序会提示并在 3 分钟后刷新重试。等待期间可点「停止」。 |
-| 找不到浏览器，或提示 `Connection closed while reading from the driver` | 确认已完整安装新版，浏览器可正常启动。在下拉框中选择本机浏览器或在配置中指定路径。 |
+| 找不到浏览器，或提示 `Connection closed while reading from the driver` | 确认已完整解压新版，浏览器可正常启动。在下拉框中选择本机浏览器或在配置中指定路径。 |
 
 反馈问题时请提供窗口底部的版本号和脱敏后的日志。请遮住姓名、账号、个人目录、二维码及网址中的票据，不要上传 `userdata`、Cookie 或登录快照。
 
@@ -122,18 +122,17 @@ $env:BJCE_TEST_CHROMIUM = 'C:\Program Files (x86)\Microsoft\Edge\Application\mse
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-## 构建 Windows 安装包
+## 构建 Windows 便携版
 
-统一兼容版使用 Windows x64、Python 3.8.10、`requirements-windows.txt` 和 Inno Setup 6。请在独立的构建环境中运行。
+统一兼容版使用 Windows x64、Python 3.8.10 和 `requirements-windows.txt`。请在独立的构建环境中运行。
 
 ```powershell
 python -m pip install -r requirements-windows.txt
 python -m PyInstaller build.spec --distpath dist --workpath build_work --noconfirm
-Copy-Item LICENSE dist/AutoBJCE/
-iscc installer/AutoBJCE.iss
+python package_windows.py
 ```
 
-主程序位于 `dist/AutoBJCE/AutoBJCE.exe`，本地安装包输出到 `installer/Output/`。正式发布使用 GitHub Actions 构建，并随安装包提供 `SHA256SUMS.txt`。
+主程序位于 `dist/AutoBJCE/AutoBJCE.exe`，便携 ZIP 和 `SHA256SUMS.txt` 输出到 `dist/`。正式发布使用 GitHub Actions 构建。
 
 ### 主要源码
 
@@ -144,6 +143,6 @@ iscc installer/AutoBJCE.iss
 - `class_topic.py` 处理班级资料加载、标签切换、列表读取和翻页。
 - `custom_topic.py` 验证专题、班级和播放器链接。
 - `getcourseid.py` 读取网页加载的专题数据，核对当前页和课程标题。
-- `build.spec`、`installer/AutoBJCE.iss`、`.github/workflows/build-windows.yml` 负责打包和安装验证。
+- `build.spec`、`package_windows.py`、`.github/workflows/build-windows.yml` 负责便携版打包和验证。
 
 本项目用于个人学习与技术交流，请遵守平台使用规则及相关法律法规。

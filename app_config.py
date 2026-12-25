@@ -27,7 +27,7 @@ from browser_launcher import PREF_AUTO
 from custom_topic import parse_topic_url
 from login import ACCOUNT_IDS, base_dir, display_name, read_profile_meta
 
-APP_VERSION = "3.2.3"
+APP_VERSION = "3.2.4"
 CONFIG_PATH = os.path.join(base_dir(), 'config.json')
 DEFAULT_PROFILE_DIR = os.path.join('userdata', 'profiles')
 
