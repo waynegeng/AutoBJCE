@@ -109,6 +109,18 @@ jobs:
                 if ($app.HasExited) { throw "Portable app exited during startup: $($app.ExitCode)" }
                 if ($app.MainWindowTitle -ceq $expectedTitle) { $opened = $true; break }
                 if ($app.MainWindowTitle -like '*Unhandled exception*') {
+                  try {
+                    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+                    $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+                    $controls = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                    foreach ($control in $controls) {
+                      Write-Host $control.Current.Name
+                      $value = $null
+                      if ($control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+                        Write-Host $value.Current.Value
+                      }
+                    }
+                  } catch { Write-Host "Unable to read error dialog: $_" }
                   throw 'Portable app opened an error dialog instead of its main window'
                 }
               }
@@ -122,7 +134,7 @@ jobs:
               if (!$app.HasExited) { Stop-Process -Id $app.Id; $app.WaitForExit() }
             }
           }
-          $freshRoot = Join-Path $env:RUNNER_TEMP '便携版 Fresh'
+          $freshRoot = Join-Path $env:RUNNER_TEMP 'Portable Fresh'
           Expand-Archive -LiteralPath $archive -DestinationPath $freshRoot
           $dir = Join-Path $freshRoot 'AutoBJCE'
           foreach ($item in 'AutoBJCE.exe', 'python38.dll', 'playwright\driver\node.exe', 'LICENSE') {
