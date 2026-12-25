@@ -1,4 +1,4 @@
-name: Unified Windows x64 installer
+name: Windows x64 portable build
 on:
   push:
     branches: [main, build/unified-windows]
@@ -26,8 +26,6 @@ jobs:
         run: |
           $version = python -c "from app_config import APP_VERSION; print(APP_VERSION)"
           if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
-          $expected = '#define AppVersion "' + $version + '"'
-          if ((Get-Content installer/AutoBJCE.iss) -cnotcontains $expected) { throw 'Installer version mismatch' }
           "APP_VERSION=$version" >> $env:GITHUB_ENV
       - name: Run all tests with the legacy driver and local Edge
         shell: pwsh
@@ -60,7 +58,7 @@ jobs:
           python -m unittest discover -s tests -v
       - name: Build Windows executable
         run: python -m PyInstaller build.spec --distpath dist --workpath build_work --noconfirm
-      - name: Build the unified installer
+      - name: Check and package the portable build
         shell: pwsh
         run: |
           $exe = 'dist/AutoBJCE/AutoBJCE.exe'
@@ -90,89 +88,76 @@ jobs:
           foreach ($module in 'custom_topic', 'class_topic', 'playback') {
             if (!($toc -match "'$module'")) { throw "Missing module $module in executable" }
           }
-          $lookup = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if ($lookup) { $compiler = $lookup.Source }
-          else { $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
-          if (!(Test-Path $compiler)) { throw 'Inno Setup compiler not found' }
-          Copy-Item LICENSE dist/AutoBJCE/
-          $iss = Join-Path $PWD 'installer/AutoBJCE.iss'
-          # Inno Setup 6 releases before 6.5 expect UTF-8 BOM for non-ASCII script.
-          $iss = (Resolve-Path $iss).Path
-          $text = [System.IO.File]::ReadAllText($iss)
-          [System.IO.File]::WriteAllText($iss, $text, [System.Text.UTF8Encoding]::new($true))
-          & $compiler "/O$PWD" $iss
-          if ($LASTEXITCODE -ne 0) { throw 'Installer compile failed' }
-      - name: Test install and GUI on Windows runner
+          python package_windows.py
+          if ($LASTEXITCODE -ne 0) { throw 'Portable packaging failed' }
+      - name: Test extraction, direct launch and upgrade on Windows runner
         shell: pwsh
         run: |
-          $file = "AutoBJCE-$env:APP_VERSION-Windows-x64-Setup.exe"
-          $setup = (Resolve-Path $file).Path
-          function Install-And-Check([string]$dir, [string[]]$setupArgs) {
-            $p = Start-Process $setup -ArgumentList $setupArgs -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
+          $file = "AutoBJCE-$env:APP_VERSION-Windows-x64-Portable.zip"
+          $archive = (Resolve-Path "dist/$file").Path
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content dist/SHA256SUMS.txt) -cne "$hash  $file") { throw 'Checksum mismatch' }
+          function Start-And-Check([string]$dir) {
             $exe = Join-Path $dir 'AutoBJCE.exe'
-            $app = Start-Process $exe -WorkingDirectory $dir -PassThru
+            $app = Start-Process $exe -WorkingDirectory $env:RUNNER_TEMP -PassThru
             try {
               $expectedTitle = 'AutoBJCE-京网院学习助手'
               $opened = $false
               for ($i = 0; $i -lt 20; $i++) {
                 Start-Sleep -Seconds 1
                 $app.Refresh()
-                if ($app.HasExited) { throw "Installed app exited during startup: $($app.ExitCode)" }
+                if ($app.HasExited) { throw "Portable app exited during startup: $($app.ExitCode)" }
                 if ($app.MainWindowTitle -ceq $expectedTitle) { $opened = $true; break }
                 if ($app.MainWindowTitle -like '*Unhandled exception*') {
-                  throw "Installed app opened an error dialog instead of its main window"
+                  throw 'Portable app opened an error dialog instead of its main window'
                 }
               }
               if (!$opened) { throw "Expected main window, got '$($app.MainWindowTitle)'" }
               Start-Sleep -Seconds 2
               $app.Refresh()
               if ($app.HasExited -or $app.MainWindowTitle -cne $expectedTitle) {
-                throw 'Installed app did not keep its main window open'
+                throw 'Portable app did not keep its main window open'
               }
             } finally {
-              if (!$app.HasExited) { Stop-Process -Id $app.Id }
+              if (!$app.HasExited) { Stop-Process -Id $app.Id; $app.WaitForExit() }
             }
           }
-          $quiet = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-')
-          $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-          $modernKey = Join-Path $registry '{8D058AF9-5C52-4A6C-9C7A-C3CFA42700F2}_is1'
-          $legacyKey = Join-Path $registry '{B2C7DFE3-C9F7-4ADB-B3C9-DC965217A373}_is1'
-          if ((Test-Path $modernKey) -or (Test-Path $legacyKey)) { throw 'Runner not clean' }
-          $fresh = Join-Path $env:LOCALAPPDATA 'Programs\AutoBJCE'
-          Install-And-Check $fresh $quiet
-          if (!(Test-Path $modernKey) -or (Test-Path $legacyKey)) { throw 'Fresh install identity mismatch' }
+          $freshRoot = Join-Path $env:RUNNER_TEMP '便携版 Fresh'
+          Expand-Archive -LiteralPath $archive -DestinationPath $freshRoot
+          $dir = Join-Path $freshRoot 'AutoBJCE'
+          foreach ($item in 'AutoBJCE.exe', 'python38.dll', 'playwright\driver\node.exe', 'LICENSE') {
+            if (!(Test-Path (Join-Path $dir $item))) { throw "Missing packaged file: $item" }
+          }
+          foreach ($item in 'config.json', '.env', 'userdata') {
+            if (Test-Path (Join-Path $dir $item)) { throw "Archive contains user data: $item" }
+          }
+          Start-And-Check $dir
 
-          foreach ($test in @(@{ key=$modernKey; name='Modern' }, @{ key=$legacyKey; name='Legacy' })) {
-            $dir = Join-Path $env:RUNNER_TEMP ('Upgrade ' + $test.name)
-            $profile = Join-Path $dir 'userdata\profiles\account-1'
-            New-Item -ItemType Directory -Path $profile -Force | Out-Null
-            Set-Content (Join-Path $dir 'AutoBJCE.exe') 'OLD EXE PLACEHOLDER'
-            $config = Join-Path $dir 'config.json'
-            Set-Content $config '{"custom_topic_hours":"1.5"}' -Encoding ascii
-            $marker = Join-Path $profile 'offline-fixture.txt'
-            Set-Content $marker 'local synthetic profile; never contains credentials'
-            $configHash = (Get-FileHash $config).Hash
-            $profileHash = (Get-FileHash $marker).Hash
-            if (!(Test-Path $test.key)) { New-Item -Path $test.key -Force | Out-Null }
-            Set-ItemProperty -Path $test.key -Name 'Inno Setup: App Path' -Value $dir
-            Set-ItemProperty -Path $test.key -Name 'InstallLocation' -Value $dir
-            # No /DIR override: verify that the installer itself finds the old path.
-            Install-And-Check $dir $quiet
-            if ((Get-ItemProperty -Path $test.key).DisplayVersion -ne $env:APP_VERSION) {
-              throw "Wrong uninstall entry for $($test.name) upgrade"
-            }
-            if ((Get-FileHash $config).Hash -ne $configHash -or (Get-FileHash $marker).Hash -ne $profileHash) {
-              throw "User data changed during $($test.name) upgrade"
+          $upgradeRoot = Join-Path $env:RUNNER_TEMP '便携版 Upgrade'
+          Move-Item -LiteralPath $freshRoot -Destination $upgradeRoot
+          $dir = Join-Path $upgradeRoot 'AutoBJCE'
+          $profile = Join-Path $dir 'userdata\profiles\account-1'
+          New-Item -ItemType Directory -Path $profile -Force | Out-Null
+          Set-Content (Join-Path $dir 'AutoBJCE.exe') 'OLD EXE PLACEHOLDER'
+          $config = Join-Path $dir 'config.json'
+          Set-Content $config '{"custom_topic_hours":"1.5"}' -Encoding ascii
+          $envFile = Join-Path $dir '.env'
+          Set-Content $envFile 'OPTIONAL_TARGET=20' -Encoding ascii
+          $marker = Join-Path $profile 'offline-fixture.txt'
+          Set-Content $marker 'local synthetic profile; never contains credentials'
+          $before = Get-FileHash $config, $envFile, $marker
+          Expand-Archive -LiteralPath $archive -DestinationPath $upgradeRoot -Force
+          Start-And-Check $dir
+          foreach ($fixture in $before) {
+            if ((Get-FileHash $fixture.Path).Hash -ne $fixture.Hash) {
+              throw "User data changed during upgrade: $($fixture.Path)"
             }
           }
-          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $file" | Set-Content -Encoding utf8 SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: AutoBJCE-${{ env.APP_VERSION }}-Windows-x64-Setup
+          name: AutoBJCE-${{ env.APP_VERSION }}-Windows-x64-Portable
           path: |
-            AutoBJCE-${{ env.APP_VERSION }}-Windows-x64-Setup.exe
-            SHA256SUMS.txt
+            dist/AutoBJCE-${{ env.APP_VERSION }}-Windows-x64-Portable.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
