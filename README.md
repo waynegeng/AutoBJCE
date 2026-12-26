@@ -146,3 +146,7 @@ python package_windows.py
 - `build.spec`、`package_windows.py`、`.github/workflows/build-windows.yml` 负责便携版打包和验证。
 
 本项目用于个人学习与技术交流，请遵守平台使用规则及相关法律法规。
+
+## 许可证
+
+本项目沿用 [GNU GPL 第 3 版](LICENSE)。其他贡献的权利归各自作者所有，贡献记录见 [Git 历史](https://github.com/waynegeng/AutoBJCE/commits/main/)。第三方依赖适用各自的许可。
