@@ -26,6 +26,7 @@ def main():
             if file.is_file() and file != app / "LICENSE":
                 bundle.write(file, file.relative_to(dist))
         bundle.write(root / "LICENSE", "AutoBJCE/LICENSE")
+        bundle.write(root / "licenses/waynegeng-MIT.txt", "AutoBJCE/licenses/waynegeng-MIT.txt")
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (dist / "SHA256SUMS.txt").write_text(f"{digest}  {archive.name}\n", encoding="ascii")

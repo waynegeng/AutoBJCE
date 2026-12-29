@@ -150,3 +150,5 @@ python package_windows.py
 ## 许可证
 
 本项目沿用 [GNU GPL 第 3 版](LICENSE)。其他贡献的权利归各自作者所有，贡献记录见 [Git 历史](https://github.com/waynegeng/AutoBJCE/commits/main/)。第三方依赖适用各自的许可。
+
+waynegeng 对自己享有著作权的原创部分另行授予 [MIT 许可](licenses/waynegeng-MIT.txt)，可按该许可单独复用。例如配置管理、图形界面、Windows 打包脚本和测试中的原创代码。原有课程脚本及测试视频不在此授权范围内。项目整体仍适用 GPL-3.0。
